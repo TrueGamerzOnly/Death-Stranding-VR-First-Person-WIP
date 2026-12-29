@@ -1,0 +1,104 @@
+// FP36: packages by hand. The game asks one function for the package each empty hand would take (exe+0x28ddd70, right hand: bit 0 of
+// request+0x60); it answers from up to four packages picked by the game's single aim. Here each hand gets the one it is nearest to or points
+// at, out of the game's own list of what is in reach. Reaching, holding and dropping stay the game's. Over the shoulder: a package let go of
+// there goes to his back by the request the game itself uses (exe+0x28af520 stores it at the hand's action+0x2d0).
+typedef uint8_t*(__fastcall* FnFpChoose)(uint8_t* req);
+typedef bool(__fastcall* FnFpGate)(uint8_t* chooser);
+typedef uint8_t*(__fastcall* FnFpSlot)(uint8_t* carrier, uint8_t slot);
+typedef bool(__fastcall* FnFpFits)(uint8_t* package, uint8_t* slot);
+static FnFpChoose o_fpChoose = nullptr;
+static constexpr int kFpPackages = 0x1e98, kFpPackageSize = 0x240;
+static uint8_t* FpPackages() { uint8_t* m = nullptr; return FpRead(&m, g_base + 0x7bf4968, 8) && m ? m + 0x20 : nullptr; }
+
+static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
+    uint8_t* own = o_fpChoose(req);
+    if (!g_fpGrab || !g_fpOn) return own;
+    AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    const double now = Now(); uint8_t side = 0;
+    if (now - w.t > 0.25 || !FpRead(&side, req + 0x60, 1)) return own;
+    const int h = side & 1;
+    if (!w.on[h]) return own;
+    uint8_t *chooser = nullptr, *reach = nullptr, *other = nullptr, *me = nullptr, *carrier = nullptr, *picks[4] = {};
+    struct { int n, cap; uint8_t** at; } list{}; uint32_t taken = 0x1fffff;
+    static thread_local uint8_t* all[256];
+    uint8_t* base = FpPackages();
+    if (!base || !FpRead(&chooser, req + 0x50, 8) || !FpRead(&reach, chooser + 0x60, 8) || !FpRead(&list, reach + 0xed0, 16) || list.n <= 0 || list.n > 4096) return own;
+    const int n = std::min(list.n, 256);
+    if (!FpRead(all, list.at, n * 8) || !FpRead(picks, chooser + 0x240, 32) || !FpRead(&other, req + 0x58, 8) || !FpRead(&taken, other + 0x68, 4)) return own;
+    if (!FpRead(&me, req + 0x18, 8) || !FpRead(&carrier, me + 0x54d0, 8) || !FpRead(&carrier, carrier + 0x50, 8) || !carrier) return own;
+    if (!own && !picks[0] && !picks[1] && !picks[2] && !picks[3] && !reinterpret_cast<FnFpGate>(g_base + 0x28b5f80)(chooser)) return nullptr;  // not now, says the game
+    static uint32_t last[2] = {}; static double lastAt[2] = {};
+    struct { uint8_t* p; uint32_t id; float s, far_; } best[4]; int have = 0;
+    for (int i = 0; i < n; ++i) {
+        const ptrdiff_t off = all[i] - base;
+        if (off < 0 || off >= ptrdiff_t(kFpPackages) * kFpPackageSize || off % kFpPackageSize) continue;
+        uint8_t r[0xd8]; if (!FpRead(r, all[i], sizeof r)) continue;
+        const uint8_t type = r[0x21]; double at[3]; uint32_t id; memcpy(at, r + 0x38, 24); memcpy(&id, r + 0xd4, 4); id = (id & 0x1fff) | 0x6000;
+        if (type == 0 || (type > 8 && type < 0xb) || r[0x80] == 1 || id == taken) continue;
+        float far_ = 0; const float s = FpReach(w.palm[h], w.point[h], at, id == last[h] && now - lastAt[h] < 0.5, &far_);
+        if (s < 0) continue;
+        int k = std::min(have, 3); if (have == 4 && s >= best[3].s) continue;
+        while (k > 0 && best[k - 1].s > s) { best[k] = best[k - 1]; --k; }
+        best[k] = {all[i], id, s, far_}; have = std::min(have + 1, 4);
+    }
+    if (!have) return own;
+    uint8_t* slot = reinterpret_cast<FnFpSlot>(g_base + 0x2c52010)(carrier, uint8_t(6 | h));
+    if (!slot) return own;
+    for (int i = 0; i < have; ++i) {
+        if (best[i].p != own && !reinterpret_cast<FnFpFits>(g_base + 0x2cd21d0)(best[i].p, slot)) continue;
+        if (best[i].id != last[h] || now - lastAt[h] > 0.5) { static int says = 0; if (says++ < 250) Log("FPB %s hand: package %u, %.0f cm from it%s (%d in reach)", h ? "right" : "left", best[i].id & 0x1fff, best[i].far_ * 100, best[i].p == own ? ", the game's choice too" : own ? ", the game would take another one" : ", the game had none", list.n); }
+        last[h] = best[i].id; lastAt[h] = now;
+        return best[i].p;
+    }
+    return own;
+}
+// Game thread, once per frame: what the hands hold, and packages let go of over the shoulder.
+static void FpGrabTick(uint8_t* sam) {
+    static bool held[2] = {}, armed[2] = {}, behind[2] = {}; static double until[2] = {}, sent[2] = {}; static uint32_t what[2] = {}; static int says = 0;
+    uint8_t *me = nullptr, *acts = nullptr, *base = nullptr;
+    const bool ok = sam && o_fpChoose && g_fpGrab && g_fpOn && (base = FpPackages()) && FpRead(&me, sam + 0x330, 8) && me && FpRead(&acts, me - 0x20 + 0x5370, 8) && acts;
+    AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    const double now = Now();
+    for (int h = 0; h < 2; ++h) {
+        uint8_t* act = nullptr; uint32_t id = 0; bool holds = false; uint8_t at = 0;
+        auto slotOf = [&](uint32_t i) { uint8_t c = 0, s = 0; uint8_t* so = nullptr, *r = base + size_t(i & 0x1fff) * kFpPackageSize; return (i & 0x1fff) < uint32_t(kFpPackages) && FpRead(&c, r + 0x80, 1) && c == 1 && FpRead(&so, r + 0x90, 8) && FpRead(&s, so + 1, 1) ? s : uint8_t(0); };
+        if (ok && FpRead(&act, acts + (h ? 0x20 : 0x21) * 8, 8) && FpRead(&id, act + 0x288, 4) && (id & ~0x1fffu) == 0x6000) holds = slotOf(id) == (6 | h);
+        if (holds != held[h]) {
+            held[h] = holds; if (says++ < 300) Log("FPB %s hand %s package %u", h ? "right" : "left", holds ? "holds" : "no longer holds", (holds ? id : what[h]) & 0x1fff);
+            if (holds) what[h] = id;
+        }
+        const bool over = holds && now - w.t < 0.25 && w.on[h] && w.over[h];
+        if (over && !armed[h]) g_fpTapAt[h] = now;  // a short buzz: let go here and it goes to his back
+        armed[h] = over;
+        const bool tips = now - g_fpTipAt.load() < 0.25 && std::fabs(g_fpTip.load()) > 0.12f;  // the grips hold him up now
+        const bool back = sam && g_fpOn && g_fpRack && !holds && !tips && now - w.t < 0.25 && w.back[h];
+        if (back && !behind[h]) g_fpTapAt[h] = now;
+        behind[h] = back;
+        XrSetPack(h, over, holds, back);
+        if (XrPackAsked(h) && holds) { until[h] = now + 1.0; sent[h] = 0; }
+        if (until[h] > 0) {
+            uint8_t busy = 7;
+            if (!holds) until[h] = 0;
+            else if (FpRead(&busy, act + 0x284, 1) && !(busy & 7)) {  // as exe+0x28af76e does it: the package's number, then the slot (1 = back)
+                InterlockedExchange64(reinterpret_cast<volatile LONG64*>(act + 0x2d0), LONG64(id) | LONG64(1) << 32);
+                until[h] = 0; sent[h] = now; what[h] = id; Log("FPB %s hand let go over the shoulder: package %u to his back", h ? "right" : "left", id & 0x1fff);
+            } else if (now > until[h]) { until[h] = 0; Log("FPB %s hand let go over the shoulder: Sam is busy (%u), nothing done", h ? "right" : "left", busy); }
+        }
+        if (sent[h] > 0 && (!ok || (at = slotOf(what[h])) != (6 | h) || now - sent[h] > 2.5)) { Log("FPB   that package after %.1f s: %s (place %u)", now - sent[h], !ok ? "unknown" : at == 1 ? "on his back" : at == (6 | h) ? "STILL IN THE HAND" : at ? "elsewhere on him" : "no longer on him", at); sent[h] = 0; }
+    }
+}
+static void FpGrabInstall() {
+    static const struct { uint32_t rva; uint8_t code[20]; } kCode[] = {
+        {0x28ddd70, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x49, 0x8b, 0x98, 0x40, 0x02, 0x00, 0x00}},
+        {0x28b5f80, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x8b, 0x49, 0x28, 0x8b, 0x91, 0x58, 0x53, 0x00, 0x00, 0x8b}},
+        {0x2cd21d0, {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xf9, 0x48, 0x8b, 0xda, 0x48, 0x8d, 0x0d, 0x01}},
+        {0x2698090, {0x4c, 0x8b, 0x81, 0x70, 0x53, 0x00, 0x00, 0x4d, 0x85, 0xc0, 0x74, 0x08, 0x48, 0x63, 0xc2, 0x49, 0x8b, 0x04, 0xc0, 0xc3}},
+        {0x2c52010, {0x48, 0x8b, 0x41, 0x18, 0x48, 0x63, 0x49, 0x10, 0x4c, 0x8d, 0x04, 0xc8, 0x49, 0x3b, 0xc0, 0x74, 0x11, 0x48, 0x8b, 0x08}},
+        {0x28dc980, {0x89, 0x54, 0x24, 0x08, 0x44, 0x88, 0x44, 0x24, 0x0c, 0x48, 0x8b, 0x44, 0x24, 0x08, 0x48, 0x89, 0x81, 0x20, 0x01, 0x00}},
+    };
+    for (const auto& c : kCode) if (memcmp(g_base + c.rva, c.code, sizeof c.code)) { Log("FPB packages by hand: the game's code is different at %x, off", c.rva); return; }
+    MH_STATUS s = MH_CreateHook(g_base + 0x28ddd70, reinterpret_cast<void*>(&H_FpChoose), reinterpret_cast<void**>(&o_fpChoose));
+    if (s == MH_OK) s = MH_EnableHook(g_base + 0x28ddd70);
+    if (s != MH_OK) o_fpChoose = nullptr;
+    Log("FPB packages by hand: hook %s, %s", MH_StatusToString(s), g_fpGrab ? "on" : "off");
+}
