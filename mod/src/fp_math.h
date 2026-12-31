@@ -9,6 +9,12 @@
 #include <cmath>
 
 static constexpr float kFpPi = 3.14159265f;
+// A head pose (quaternion x y z w, place x y z) seen from a front that is turned by yaw and stands at x, z.
+static inline void FpFaceFrom(float yaw, float x, float z, float* q, float* p) {
+    const float s = std::sin(-yaw * 0.5f), c = std::cos(-yaw * 0.5f), a[4] = {q[0], q[1], q[2], q[3]}, dx = p[0] - x, dz = p[2] - z, S = std::sin(-yaw), C = std::cos(-yaw);
+    q[0] = c * a[0] + s * a[2]; q[1] = c * a[1] + s * a[3]; q[2] = c * a[2] - s * a[0]; q[3] = c * a[3] - s * a[1];
+    p[0] = C * dx + S * dz; p[2] = -S * dx + C * dz;
+}
 static inline float FpWrap(float a) {
     if (a > -kFpPi && a <= kFpPi) return a;  // untouched, so a heading at rest does not drift by rounding
     a = std::fmod(a + kFpPi, 2.0f * kFpPi);
@@ -35,10 +41,10 @@ static inline float FpDead(float v, float dead) {
 // in the direction the axis turns with a positive stick.
 struct FpSteer {
     float corr = 0, sign = 1;  // sign -1 once the game turned out to turn the other way (inverted in its settings)
-    int flips = 0;
+    int flips = 0, wrong = 0;  // wrong: times in a row it went against the stick; one alone can be the game swinging its camera (the map)
     bool off = false, pushing = false, sure = false;
-    float watchT = 0, went = 0, late = 0;  // late: the push as the camera feels it, some frames later
-    void Stop() { corr = 0; pushing = false; }
+    float watchT = 0, went = 0, late = 0, stuck = 0;  // late: the push as the camera feels it, some frames later
+    void Stop() { corr = 0; stuck = 0; pushing = false; }
     void Step(float err, float moved, float dt, float start, float stop, float gain, float along = 0, float extra = 0) {  // along: the part of moved the view went too; extra: more push per radian beyond 6 degrees
         if (off) { Stop(); return; }
         // Does the axis go the way it was pushed? Compared with the late push, over time actually pushed; settled once seen.
@@ -48,7 +54,7 @@ struct FpSteer {
             went += late < 0 ? -moved : moved;  // positive: it turns the way of the stick
             if (watchT > 0.6f) {
                 if (went * sign > 0.10f) sure = true;
-                else if (went * sign < -0.10f) { sign = -sign; Stop(); late = 0; if (++flips >= 4) off = true; }
+                else if (went * sign < -0.10f && ++wrong >= 2) { wrong = 0; sign = -sign; Stop(); late = 0; if (++flips >= 4) off = true; }
                 watchT = went = 0;
             }
         }
@@ -59,7 +65,9 @@ struct FpSteer {
         if (pushing ? m < stop : m > start) pushing = !pushing;
         if (!pushing) { Stop(); return; }
         const float dir = ahead < 0 ? -1.0f : 1.0f;
-        corr = sign * dir * std::min(0.22f + gain * m + extra * std::max(m - 0.10f, 0.0f), 1.0f);
+        // The game takes no notice of a small push while aiming (12-29: 0.27 and 0.32 for seconds, nothing moved): more until it goes.
+        if (extra > 0) stuck = std::fabs(rate) < 0.02f ? std::min(stuck + dt * 0.8f, 0.35f) : std::max(stuck - dt * 1.5f, 0.0f);
+        corr = sign * dir * std::min(0.22f + stuck + gain * m + extra * std::max(m - 0.10f, 0.0f), 1.0f);
     }
 };
 
@@ -85,6 +93,7 @@ struct FpTurn {
     float gazeYaw = 0;     // where the head looks
     float aimAt = 0;       // where the game's camera is sent: the head's direction, or the hand's while aiming by hand
     float offset = 0;      // gaze from the game camera: turns the left stick
+    float quiet = 0;       // seconds without a pad, in frames that really ran (a freeze counts as one short frame)
     float lateRx = 0;      // the player's stick as the game's camera feels it, some frames later
     FpSteer yaw, pitch;
 
@@ -94,11 +103,19 @@ struct FpTurn {
         offset = 0;
         yaw.Stop(); pitch.Stop();
     }
+    void Rest() { yaw.Stop(); pitch.Stop(); yaw.late = pitch.late = lateRx = 0; yaw.watchT = yaw.went = pitch.watchT = pitch.went = 0; yaw.wrong = pitch.wrong = 0; }  // a menu is open: what the camera does now is not ours
     void Step(const FpInput& in) {
         const float dt = std::clamp(in.dt, 0.0f, 0.1f);
         const float gy = FpWrap(in.gameYaw - lastGameYaw), gp = in.gamePitch - lastGamePitch;
         lastGameYaw = in.gameYaw; lastGamePitch = in.gamePitch;
         viewYaw = FpWrap(viewYaw + in.carry);
+        quiet = in.padFresh ? 0.0f : quiet + dt;
+        if (!in.padFresh && quiet < 1.0f) {  // the game stood still for a moment: the view stays. The game camera looks where the head looks, its heading would add the head's turn (FP51)
+            gazeYaw = FpWrap(viewYaw - in.hand * in.headRight);
+            offset = in.ride ? 0.0f : in.hand * FpWrap(gazeYaw - in.gameYaw);
+            yaw.Stop(); pitch.Stop();
+            return;
+        }
         if (!in.padFresh) { viewYaw = in.gameYaw; gazeYaw = FpWrap(viewYaw - in.hand * in.headRight); offset = 0; yaw.Stop(); pitch.Stop(); return; }
         const float rx = in.wheel ? 0.0f : FpDead(in.rx, 0.12f);
         // Aiming: the stick turns the game's camera and the view goes exactly as far as the stick turned that, so the shot stays where
@@ -159,14 +176,17 @@ struct FpNeck {
 // one time. Returns what to add to the view's heading this frame.
 struct FpRide {
     bool on = false, settled = false;
-    float last = 0, rel = 0, still = 0, left = 0;
+    float last = 0, rel = 0, still = 0, left = 0, since = 0;
     float Step(bool ride, float vehYaw, float samYaw, bool haveSam, float viewYaw, bool stick, float dt) {
         if (!ride) { on = false; return 0; }
         dt = std::clamp(dt, 0.0f, 0.1f);
-        if (!on) { on = true; settled = false; last = vehYaw; rel = FpWrap(samYaw - vehYaw); still = 0; left = 0; return 0; }
+        if (!on) { on = true; settled = false; last = vehYaw; rel = FpWrap(samYaw - vehYaw); still = 0; left = 0; since = 0; return 0; }
+        since += dt;
         float carry = FpWrap(vehYaw - last);
         last = vehYaw;
         if (std::fabs(carry) > 0.6f) carry = 0;  // put somewhere else, not driven
+        // FP69: in a truck Sam pauses facing sideways on his way in, and only then turns to the wheel: look again
+        if (settled && haveSam && since < 10 && std::fabs(FpWrap(FpWrap(samYaw - vehYaw) - rel)) > 0.35f) { settled = false; still = left = 0; }
         if (!settled && haveSam) {
             const float r = FpWrap(samYaw - vehYaw);
             if (std::fabs(FpWrap(r - rel)) > 0.10f) { rel = r; still = 0; }
@@ -210,19 +230,29 @@ struct FpTilt {
 // The upper body stays with the player (FP33). The game turns Sam to where he walks; his legs are left alone, the body above them is twisted back
 // towards the player's front, up to kMost from the legs. Turn: how far the chest is turned from the game's. Apart: how far the legs point away from
 // the view, signed the way the view has to go to come closer.
+// FP74: where a hand points: f ahead of it, u up of it, in the room (y up, -z ahead). Steeper than 53 degrees down the back of the hand tells the direction more and
+// more, so straight down at his own feet, and a little past it, the direction stays (seen 12-30: the aim went to the horizon at 90, Sam turned right round at 110).
+static inline bool FpPoint(const float f[3], const float u[3], float* right, float* pitch) {
+    float w = std::clamp((-f[1] - 0.80f) / 0.12f, 0.0f, 1.0f); w = w * w * (3 - 2 * w);
+    const float x = f[0] * (1 - w) + u[0] * w, z = f[2] * (1 - w) + u[2] * w, h = std::sqrt(x * x + z * z);
+    if (h < 0.10f) return false;
+    *right = std::atan2(x, -z); *pitch = std::asin(std::clamp(f[1], -1.0f, 1.0f));
+    if (w > 0 && f[0] * x + f[2] * z < 0) *pitch = -kFpPi / 2;  // past straight down
+    return true;
+}
 struct FpTwist {
     static constexpr float kMost = 1.4f, kAll = 2.0f;  // 80 and 115 degrees
     float at = 0, w = 0, d = 0, tw = 0, last = 0; bool on = false;
     float Weight() const { return w * w * (3 - 2 * w); }
     float Apart() const { return on && w > 0 ? d : 0.0f; }
-    float Step(float gameYaw, float gazeYaw, float dt, bool allowed, float zone) {
+    float Step(float gameYaw, float gazeYaw, float dt, bool allowed, float zone, float lean = 0) {  // lean: the chest's own middle, off the look (FP69)
         dt = std::clamp(dt, 0.0f, 0.1f);
         const float now = FpWrap(gameYaw - gazeYaw);
         if (!on) { on = true; w = 0; last = gameYaw; d = now; }
         if (w == 0) { tw = 0; d = now; }
         w = std::clamp(w + (allowed ? dt : -dt) * 4.0f, 0.0f, 1.0f);
         d += FpWrap(now - d); if (std::fabs(d) > 4.0f) d = now;  // straight behind: he stays turned round the way he went
-        const float want = std::clamp(std::clamp(d, -zone, zone) - d, -kMost, kMost);
+        const float want = std::clamp(std::clamp(d - lean, -zone, zone) - (d - lean), -kMost, kMost);
         tw -= FpWrap(gameYaw - last); last = gameYaw;  // the chest stays where it was while the legs turn
         tw = std::clamp(tw + (want - tw) * (1.0f - std::exp(-dt / 0.12f)), -kMost, kMost);
         at = FpWrap(gameYaw + tw);
@@ -277,6 +307,34 @@ static inline float FpReach(const double* hand, const float* dir, const double* 
     return std::max(s + 0.15f * a - (kept ? 0.08f : 0.0f), 0.0f);
 }
 // Which way the player's body faces in the room, from the head alone: a glance aside does not turn it, looking there for longer does.
+// FP68: he gets on a ladder or a rope, or sits down in a private room: the view comes round once, so that where the player looks is where Sam faces. After that
+// the player looks round freely. cut: the picture changed anyway, all at once. Step gives what to add to the view's heading.
+struct FpFront {
+    bool on = false; float turned = 0, gaze0 = 0, want = 0, sam = 0; double t = 0, still = 0;
+    void Start(float gaze) { *this = FpFront{}; on = true; gaze0 = gaze; }
+    float Step(float samYaw, bool cut, bool stick, float dt) {
+        if (!on) return 0;
+        if (stick) { on = false; return 0; }
+        still = t > 0 && std::fabs(FpWrap(samYaw - sam)) < 0.02f ? still + dt : 0; sam = samYaw;
+        want = t > 0 ? want + FpWrap(samYaw - gaze0 - want) : FpWrap(samYaw - gaze0);  // never the long way round while he turns
+        t += dt;
+        float d = want - turned; if (std::fabs(want) < 0.20f && turned == 0) d = 0;  // near enough: nothing moves
+        if (!cut) d *= 1.0f - std::exp(-dt / 0.10f);
+        turned += d;
+        if ((still > 0.35 && std::fabs(want - turned) < 0.03f) || (still > 0.35 && turned == 0) || t > 2.5) on = false;
+        return d;
+    }
+};
+// On a rope he takes it with his back to the wall and turns to face it once he hangs: the view comes round once more, when he stays like that and the left stick is let go.
+struct FpRound {
+    bool used = false; float sam = 0; double still = 0;
+    bool Step(float samYaw, float gaze, float stick, float dt) {
+        if (used) return false;
+        if (still <= 0 || std::fabs(FpWrap(samYaw - sam)) > 0.25f || stick > 0.2f || std::fabs(FpWrap(samYaw - gaze)) < 1.3f) { sam = samYaw; still = 1e-6; return false; }
+        still += dt; if (still < 0.5) return false;
+        return used = true;
+    }
+};
 struct FpTorso {
     float yaw = 0; bool have = false;
     float Step(float head, float dt) {

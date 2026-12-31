@@ -6,6 +6,7 @@
 //   LB held, then the left stick pushed: the D-pad, for as long as the stick stays pushed (the right stick picks from a wheel)
 //   playing, a hand behind the lower back: its grip is the D-pad to the right, short = last tool or weapon, held = the wheel
 //   hanging on a zipline: as in menus, and right stick down with the left stick pushed is the D-pad there too
+//   at a terminal: the left stick is the D-pad by itself (the game's lists there know no stick), the grips LB and RB at once, the left stick pressed in and pushed moves the map
 //   menu button: a short press is Start (Options), held is Back (the touch pad)
 #pragma once
 #include <algorithm>
@@ -21,16 +22,21 @@ struct VrPadMap {
     bool lg = false, rg = false, free_ = false, menuWas = false, menuLong = false;
     uint16_t dpad = 0;
     double lgAt = 0, menuAt = 0, lbTap = 0, startTap = 0, drawTap = 0;
+    bool items = false;  // in: the item wheel is asked for (a hand held at the left hip): D-pad left, the right stick picks
     bool back[2] = {}; int drew[2] = {};  // in: the hand is behind the lower back; out: 1 the last tool or weapon asked for there, 2 the wheel
     bool over[2] = {}, holds[2] = {}, asked[2] = {};  // in: the hand is over the shoulder with a package, holds one; out: it was let go there
-    VrPad Step(VrRaw r, double now, int mode = 0) {  // 0 menus, third person; 1 first person; 2 Sam hangs on something (zipline)
+    bool Racked(int h) const { return draw[h] == 2; }  // that hand opened the wheel behind the back and holds it open
+    bool Wheel() const { return picking; }  // a wheel is open on foot
+    VrPad Step(VrRaw r, double now, int mode = 0) {  // 0 menus, third person; 1 first person; 2 Sam hangs on something (zipline); 4 a terminal
+        if (mode == 4) return Terminal(r, now);
         const bool play = mode == 1, hang = mode == 2;
-        VrPad o;
+        VrPad o; const double lbWait = mode == 0 ? 0.45 : kLbWait;  // menus: more time to push the stick for the D-pad before LB turns the page
         const float side = std::fabs(r.rx);
+        if (!play || r.ry > -0.5f) kept = false;  // LB stays with the D-pad for as long as the right stick is held down
         if (std::fabs(r.ry) < 0.3f && side < 0.3f) rest = true;
         up = play && rest && !dpad && !wheel && (up ? r.ry > 0.5f : r.ry > 0.8f && side < 0.5f); down = (play || hang) && rest && !dpad && !wheel && (down ? r.ry < -0.5f : r.ry < -0.8f && side < 0.5f);
         gl = r.lg > (gl ? 0.4f : 0.6f); gr = r.rg > (gr ? 0.4f : 0.6f);
-        wheel = false;
+        wheel = play && items && !dpad;
         bool g[2] = {gl, gr};
         for (int h = 0; h < 2; ++h) {  // behind the lower back: D-pad right, short = the last tool or weapon, held = the wheel. That grip is no L2, R2 then
             const bool rise = g[h] && !grip[h]; grip[h] = g[h];
@@ -70,29 +76,43 @@ struct VrPadMap {
         const float m = std::sqrt(r.lx * r.lx + r.ly * r.ly);
         const bool was = lg; lg = r.lg > (lg ? 0.4f : 0.6f);
         if (lg && !was) { lgAt = now; free_ = m < 0.3f; used = false; quiet = byStick; }  // pressed while walking: only LB
-        if (!lg && was && free_ && !used && !quiet && now - lgAt < kLbWait) lbTap = now + 0.12;
+        if (!lg && was && free_ && !used && !quiet && now - lgAt < lbWait) lbTap = now + 0.12;
         if (dpad && m < 0.35f) dpad = 0;
-        if (lg && free_ && !dpad && m > 0.6f) { dpad = std::fabs(r.ly) >= std::fabs(r.lx) ? (r.ly > 0 ? 0x0001 : 0x0002) : (r.lx < 0 ? 0x0004 : 0x0008); used = true; }
-        const uint16_t dp = dpad ? dpad : wheel ? 0x0008 : 0;
+        if (((lg && free_) || kept) && !dpad && m > 0.6f) { dpad = std::fabs(r.ly) >= std::fabs(r.lx) ? (r.ly > 0 ? 0x0001 : 0x0002) : (r.lx < 0 ? 0x0004 : 0x0008); used = true; kept = dpad == 0x0002 && (kept || (play && !quiet && now - lgAt >= lbWait)); }  // compass + D-pad down is the BB; the other wheels get no LB
+        const uint16_t dp = dpad ? dpad : wheel ? (items ? 0x0004 : 0x0008) : 0;
         if (play && now < drawTap) o.buttons |= 0x0008;
         if (dp) { o.buttons |= dp; if (play && !picking) { picking = true; rest = false; } }
         else if (picking) { picking = false; rest = false; }  // the wheel closed: the right stick must be let go first
         if (play && (!rest || up || down)) o.rx = o.ry = 0;
         else if (play && !dp) o.ry = 0;
-        if (dpad || (lg && free_)) o.lx = o.ly = 0;
-        if ((lg && !used && !quiet && (!free_ || now - lgAt >= kLbWait)) || now < lbTap) o.buttons |= 0x0100;
-        if (r.menu && !menuWas) { menuAt = now; menuLong = false; }
-        if (r.menu && now - menuAt >= 0.45) menuLong = true;
-        if (!r.menu && menuWas && !menuLong) startTap = now + 0.12;
-        menuWas = r.menu;
-        if (r.menu && menuLong) o.buttons |= 0x0020;
-        if (now < startTap) o.buttons |= 0x0010;
+        if (dpad || kept || (lg && free_)) o.lx = o.ly = 0;
+        if (kept || (lg && !used && !quiet && (!free_ || now - lgAt >= lbWait)) || now < lbTap) o.buttons |= 0x0100;
+        Menu(r.menu, now, o);
         return o;
     }
 private:
+    void Menu(bool on, double now, VrPad& o) {
+        if (on && !menuWas) { menuAt = now; menuLong = false; }
+        if (on && now - menuAt >= 0.45) menuLong = true;
+        if (!on && menuWas && !menuLong) startTap = now + 0.12;
+        menuWas = on;
+        if (on && menuLong) o.buttons |= 0x0020;
+        if (now < startTap) o.buttons |= 0x0010;
+    }
+    VrPad Terminal(const VrRaw& r, double now) {
+        VrPad o; lg = r.lg > (lg ? 0.4f : 0.6f); rg = r.rg > (rg ? 0.4f : 0.6f); used = true; kept = wheel = picking = up = down = false; rest = true; lbTap = drawTap = 0; keep[0] = keep[1] = 0; draw[0] = draw[1] = 0; had[0] = had[1] = false;
+        o.lt = r.lt < 0.05f ? 0 : r.lt; o.rt = r.rt < 0.05f ? 0 : r.rt; o.rx = r.rx; o.ry = r.ry;
+        o.buttons = uint16_t((r.a ? 0x1000 : 0) | (r.b ? 0x2000 : 0) | (r.x ? 0x4000 : 0) | (r.y ? 0x8000 : 0) | (r.r3 ? 0x0080 : 0) | (lg ? 0x0100 : 0) | (rg ? 0x0200 : 0));
+        const float x = std::fabs(r.lx), y = std::fabs(r.ly), m = std::max(x, y);
+        if (r.l3) { dpad = 0; o.lx = r.lx; o.ly = r.ly; }
+        else if (m < 0.35f) dpad = 0;
+        else if (m > 0.6f) { const bool tall = dpad & 0x0003, wide = dpad & 0x000C; dpad = y >= x * (tall ? 0.7f : wide ? 1.4f : 1.0f) ? (r.ly > 0 ? 0x0001 : 0x0002) : (r.lx < 0 ? 0x0004 : 0x0008); }
+        o.buttons |= dpad; Menu(r.menu, now, o);
+        return o;
+    }
     static constexpr double kLbWait = 0.25;
     static constexpr double kWheelWait = 0.4;
-    bool used = false, picking = false, quiet = false, had[2] = {}, grip[2] = {}, wheel = false; double keep[2] = {}, drawAt[2] = {}; int draw[2] = {};  // draw: 1 waiting, 2 wheel open, 3 done, grip still closed
+    bool used = false, kept = false, picking = false, quiet = false, had[2] = {}, grip[2] = {}, wheel = false; double keep[2] = {}, drawAt[2] = {}; int draw[2] = {};  // draw: 1 waiting, 2 wheel open, 3 done, grip still closed
 };
 // The game's two motors (0..1) as the strength for the left and the right hand. tip: how far Sam tips over (radians, positive to his right). When he
 // does, the hand whose trigger holds him (the other side: tipping right needs L2) buzzes more, the other one less. aim: a gun is in the right hand.

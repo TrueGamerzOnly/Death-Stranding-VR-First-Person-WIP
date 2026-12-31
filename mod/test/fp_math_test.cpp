@@ -1,7 +1,10 @@
 // Runs FpTurn against a made-up game camera: late, eased, with its own dead zone, its own swing behind Sam, and inverted.
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include "../src/fp_math.h"
+#include "../src/fp_body.h"
+#include "../src/fp_odr.h"
 
 static int g_bad = 0;
 static void Check(bool ok, const char* what, float v = 0) { printf("%s  %s (%.3f)\n", ok ? "ok  " : "FAIL", what, v); if (!ok) ++g_bad; }
@@ -40,6 +43,7 @@ int main() {
         r.Go(1.5f); Check(std::fabs(r.Err()) < 4, "  game camera caught up", r.Err()); r.Go(3); Check(r.maxErr < 5, "  no hunting", r.maxErr);
         r.in.headRight = 0.9f; const float y2 = r.t.viewYaw; r.Go(2); Check(r.t.viewYaw == y2 && std::fabs(r.Err()) < 4, "head turned right: game camera comes along, view heading still", r.Err());
         Check(r.t.yaw.flips == 0 && r.t.pitch.flips == 0, "  not taken for an inverted camera", float(r.t.yaw.flips));
+        r.in.padFresh = false; r.Go(0.2f); r.in.padFresh = true; Check(r.t.viewYaw == y2, "game froze with the head turned: view still", FpWrap(r.t.viewYaw - y2) * D); r.Go(1);
         for (int k = 0; k < 40; ++k) { r.in.headRight = 0.8f * std::sin(k * 0.6f); r.in.headPitch = 0.5f * std::sin(k * 0.9f); r.in.aim = k & 8; r.Go(0.25f); }
         Check(r.t.yaw.flips == 0 && r.t.pitch.flips == 0, "looking around for 10 s: steering never confused", float(r.t.yaw.flips + r.t.pitch.flips));
         r.in.aim = true; r.in.headRight = 0.2f; r.in.headPitch = -0.3f; r.in.aimYaw = 0.05f; r.Go(2); r.Go(2);
@@ -134,6 +138,15 @@ int main() {
     turn(0.5f, 0.1f, true, true); Check(turn(0.5f, 3, true, false) < 6, "  until the player walked again");
     printf("-- riding\n");
     for (float h : {1.0f, -1.0f}) {
+    {   // FP65: a map opened right at the start swings the game's camera 45 degrees down in 0.8 s, known as a menu after 0.5 to 0.8 s; up is still up
+        bool good = true; float worst = 1;
+        for (int seen = 25; seen <= 40; seen += 5) {
+            FpTurn m; FpInput q; q.padFresh = true; q.dt = 0.02f; m.Reset(0, -0.16f); q.gamePitch = -0.16f;
+            for (int k = 0; k < 150; ++k) { if (k < 40) q.gamePitch -= 0.02f; if (k >= seen) { q.wheel = true; m.Rest(); } m.Step(q); }
+            good = good && m.pitch.sign > 0 && m.yaw.sign > 0 && m.pitch.corr == 0 && m.pitch.late == 0; worst = std::min(worst, m.pitch.sign);
+        }
+        Check(good, "map open: the camera's own swing is not taken for an inverted stick", worst);
+    }
         FpTurn v; FpRide r; FpInput q; q.hand = h; q.padFresh = q.ride = true; q.dt = 0.02f; float veh = 3.0f, seat = 1.5f, worst = 0; v.Reset(veh - 1.2f);
         auto go = [&](float secs, float turn, float rx) { worst = 0; for (int i = 0; i < int(secs * 50 + 0.5f); ++i) { veh = FpWrap(veh + turn * 0.02f); if (seat > 0) seat = std::max(seat - 0.04f, 0.0f); q.rx = rx; q.gameYaw = veh + 0.4f; q.carry = r.Step(true, veh, FpWrap(veh + seat), true, v.viewYaw, std::fabs(rx) > 0.3f, 0.02f); v.Step(q); worst = std::max(worst, std::fabs(FpWrap(v.viewYaw - veh)) * D); } };
         go(0.4f, 0, 0); Check(std::fabs(worst - 1.2f * D) < 0.5f, "getting on: the view stays where it was", worst);
@@ -183,6 +196,55 @@ int main() {
         Check(FpLowBack(-0.32f, -0.6f, 0.12f, kFpPi / 2, false), "the same when the player faces right in the room");
         FpTorso b; b.Step(0, 0.01f); for (int i = 0; i < 50; ++i) b.Step(-0.8f, 0.01f); Check(!FpLowBack(0.28f, -0.75f, 0.08f, b.yaw, false), "a half second glance aside, arms hanging: no", b.yaw);
         for (int i = 0; i < 1000; ++i) b.Step(-2.0f, 0.01f); Check(std::fabs(b.yaw + 2.0f) < 0.05f, "turned round for good: the body too", b.yaw);
+    }
+    {
+        float q[4] = {0, std::sin(0.77f), 0, std::cos(0.77f)}, p[3] = {0.3f, 1.6f, -0.2f}; FpFaceFrom(1.54f, 0.3f, -0.2f, q, p);  // FP66: the page's front is where he faced
+        Check(std::fabs(q[1]) < 1e-5f && std::fabs(q[3]) > 0.9999f && std::fabs(p[0]) < 1e-5f && std::fabs(p[2]) < 1e-5f && p[1] == 1.6f, "a page away from Sam: straight ahead when it opens");
+        float r[4] = {0, std::sin(0.77f), 0, std::cos(0.77f)}, s[3] = {0.3f - std::sin(1.54f), 1.6f, -0.2f - std::cos(1.54f)}; FpFaceFrom(1.54f, 0.3f, -0.2f, r, s); Check(std::fabs(s[0]) < 1e-5f && std::fabs(s[2] + 1) < 1e-5f, "  a step to where he looks is a step into it");
+    }
+    {
+        printf("-- the view to Sam's front\n");
+        auto run = [](float gaze, float s0, float s1, bool cut, float* most) { FpFront f; f.Start(gaze); float v = 0, big = 0; for (int i = 0; i < 400; ++i) { const float sam = s0 + (s1 - s0) * std::min(1.0f, i / 80.0f); const float d = f.Step(FpWrap(sam), cut, false, 0.0125f); v += d; big = std::max(big, std::fabs(d)); } *most = big; return f.on ? 99.0f : v; };
+        float m; Check(std::fabs(run(0.07f, 3.14f, 3.14f, true, &m) - 3.07f) < 0.02f && m > 3.0f, "private room, his back to the view: round at once", m);
+        Check(std::fabs(run(0, 0.2f, 1.2f, false, &m) - 1.2f) < 0.05f && m < 0.1f, "ladder, he turns to it: comes round smoothly", m);
+        Check(std::fabs(std::fabs(run(3.0f, 3.0f, 6.2f, false, &m)) - 3.2f) < 0.06f && m < 0.2f, "down from the top, half a turn: one way round", m);
+        Check(run(1.0f, 1.1f, 1.1f, false, &m) == 0, "nearly right already: nothing moves");
+        FpFront f; f.Start(0); f.Step(1, false, false, 0.01f); Check(f.Step(1, false, true, 0.01f) == 0 && !f.on, "the player turns with the stick: his choice");
+        auto turns = [](float sam, float gaze, float stick, int n, FpRound& r) { int k = 0; for (int i = 0; i < n; ++i) k += r.Step(sam, gaze, stick, 0.0125f); return k; };
+        FpRound a, b, c, e; Check(turns(1.55f, -1.3f, 0, 200, a) == 1 && turns(1.55f, -1.3f, 0, 200, a) == 0, "rope, he hangs facing the wall: the view comes round once");
+        Check(turns(1.55f, -1.3f, 1, 200, b) == 0 && turns(1.55f, -1.3f, 0, 60, b) == 1, "  not while the stick is pushed, after it"); Check(turns(1.55f, 1.0f, 0, 200, c) == 0, "  he faces where the player looks: nothing");
+        int k = 0; for (int i = 0; i < 200; ++i) k += e.Step(FpWrap(i * 0.05f), -1.3f, 0, 0.0125f); Check(k == 0, "  not while he still spins");
+    }
+    { FpRide r; float view = 0.0f; auto go = [&](float sam, float secs) { for (int i = 0; i < int(secs * 72); ++i) view = FpWrap(view + r.Step(true, 1.57f, sam, true, view, false, 1 / 72.0f)); };
+      go(0.0f, 2); go(1.57f, 3); Check(r.settled && std::fabs(FpWrap(view - 1.57f)) < 0.05f, "truck: he pauses sideways, then sits: the view ends up ahead", view);
+      go(0.9f, 0.1f); r.since = 60; r.settled = true; r.rel = 0; view = 0.5f; go(0.9f, 3); Check(std::fabs(view - 0.5f) < 0.01f, "  later he may lean: the view is the player's", view); }
+    printf("-- FP69: the shoulders\n");
+    {
+        using namespace fpbody; const Size z; const float eye[3] = {0, 1.6f, 0}; auto at = [&](float hd, float lx, float ly, float lz, float rx, float ry, float rz) { const float h[2][3] = {{lx, ly, lz}, {rx, ry, rz}}; float y = hd; for (int i = 0; i < 40; ++i) y = Shoulders(z, eye, hd, h, y); return y * 57.2958f; };
+        float v = at(0, -0.75f, 1.35f, 0.08f, 0.75f, 1.35f, 0.08f); Check(std::fabs(v) < 3, "arms out: straight ahead", v);
+        v = at(0, -0.65f, 1.35f, -0.30f, 0.65f, 1.35f, 0.45f); Check(v > 15 && v < 45, "arms out, turned right, the head still ahead: right", v);
+        v = at(0.8f, -0.25f, 0.85f, 0.05f, 0.25f, 0.85f, 0.05f); Check(std::fabs(v) < 20, "head turned 46 to the right, arms hanging: the shoulders stay nearly ahead", v);
+        v = at(0, -0.25f, 0.85f, 0, 0.20f, 1.35f, -0.60f); Check(v < -8 && v > -60, "right hand reaches ahead: the right shoulder comes along", v);
+        v = at(0, 0.10f, 1.3f, -0.25f, -0.10f, 1.3f, -0.25f); Check(std::fabs(v) < 25, "hands crossed: not turned round", v);
+        Chest c; const float h[2][3] = {{-0.25f, 0.85f, 0.05f}, {0.25f, 0.85f, 0.05f}}; c.Step(z, eye, 0, h, 0.014f); float big = 0, was = c.yaw; for (int i = 0; i < 200; ++i) { c.Step(z, eye, 0.8f, h, 0.014f); big = std::max(big, std::fabs(c.yaw - was)); was = c.yaw; } Check(c.yaw > 0.3f && c.yaw < 0.62f && big < 0.06f, "the chest: half way between, smoothly", c.yaw);
+        Learn l; l.Start(10); int is = 0; double t = 10; const float r[2][3] = {{-0.25f, 0.9f, 0}, {0.25f, 0.9f, 0}}, p[2][3] = {{-0.80f, 1.38f, 0.1f}, {0.82f, 1.36f, 0.1f}}; for (int i = 0; i < 100; ++i) is = std::max(is, l.Step(t += 0.014, true, eye, 0, r)); Check(is == 0 && l.on, "calibration: arms down, waits", is);
+        for (int i = 0; i < 200 && l.on; ++i) is = l.Step(t += 0.014, true, eye, 0, p); Check(is == 2 && std::fabs(l.got.span - 1.62f) < 0.01f && std::fabs(l.got.drop - 0.23f) < 0.01f, "  the T pose held: learnt", l.got.span);
+        l.Start(100); is = 0; for (double s = 100; s < 130 && l.on; s += 0.1) is = l.Step(s, true, eye, 0, r); Check(is == 3, "  never: given up", is);
+        FpTwist w; float by = 0; for (int i = 0; i < 200; ++i) by = w.Step(0, 0, 0.014f, true, 0.09f, 0.5f); Check(std::fabs(by - 0.41f) < 0.02f, "the drawn chest goes to the shoulders", by);
+    }
+    printf("-- FP70: the scanner\n");
+    for (float side : {1.0f, -1.0f}) for (float gaze : {0.0f, 2.9f, -2.0f}) {
+        FpOdr o; const float eye[3] = {0.02f, -0.03f, 1.70f}; float out[3];
+        // places as the game has them (read live), on a body that faces `body`
+        auto at = [&](float body, float ahead, float left, float up, float* r) { r[0] = std::cos(body) * ahead - side * std::sin(body) * left; r[1] = std::sin(body) * ahead + side * std::cos(body) * left; r[2] = up; };
+        auto go = [&](float body, float ahead, float left, float up, bool view, float secs) { float b[3], a[3]; at(body, ahead, left, up, b); at(body, -0.02f, 0.22f, 1.32f, a); for (int i = 0; i < int(secs * 72); ++i) o.Step(b, a, eye, gaze, side, view, 34 / 57.2958f, 1 / 72.0f); o.Place(b, out); return side * FpWrap(std::atan2(out[1] - eye[1], out[0] - eye[0]) - gaze) * 57.2958f; };
+        float b[3]; at(gaze, -0.11f, 0.26f, 1.24f, b); go(gaze, -0.11f, 0.26f, 1.24f, true, 1); Check(!o.works && std::fabs(out[0] - b[0]) + std::fabs(out[1] - b[1]) + std::fabs(out[2] - b[2]) < 0.001f, "folded: where the game has it", out[2]);
+        float l = go(gaze, 0.05f, 0.30f, 1.68f, true, 1.5f); Check(o.works && std::fabs(l - 34) < 1.5f, "working: 34 degrees left of the look", l);
+        const float far_ = std::sqrt((out[0] - eye[0]) * (out[0] - eye[0]) + (out[1] - eye[1]) * (out[1] - eye[1])); Check(far_ > 0.42f && out[2] > 1.58f && out[2] < 1.74f, "  an arm's length away, at eye height", far_);
+        l = go(gaze - side * 1.2f, 0.05f, 0.30f, 1.68f, true, 1.5f); Check(l < 35, "  the look turned far to the left: not past the edge", l);
+        l = go(gaze + side * 1.5f, -0.05f, 0.30f, 1.68f, true, 1.5f); Check(std::fabs(l - 34) < 1.5f, "  the look turned far to the right: still seen", l);
+        l = go(gaze, 0.05f, 0.30f, 1.68f, false, 1.5f); at(gaze, 0.05f, 0.30f, 1.68f, b); Check(std::fabs(out[0] - b[0]) + std::fabs(out[1] - b[1]) < 0.003f && o.act > 0.99f, "choice on the shoulder: where the game has it", l);
+        go(gaze, 0.05f, 0.30f, 1.68f, true, 1.5f); float big = 0, was[3]; memcpy(was, out, 12); for (int i = 0; i < 144; ++i) { const bool up = i > 20 && i < 90; go(gaze, 0.05f, 0.30f, up ? 1.24f : 1.68f, true, 1.01f / 72); if (i != 21 && i != 90 && i) for (int k = 0; k < 3; ++k) big = std::max(big, std::fabs(out[k] - was[k])); memcpy(was, out, 12); } Check(big < 0.10f, "  folds and unfolds without a jump", big);
     }
     printf("%d failed\n", g_bad);
     return g_bad != 0;

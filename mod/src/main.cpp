@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP38"
-#define MOD_VERSION_W L"1.2 FP38"
+#define MOD_VERSION "1.2 FP75"
+#define MOD_VERSION_W L"1.2 FP75"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -63,7 +63,17 @@ void Log(_In_z_ _Printf_format_string_ const char* fmt, ...) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     fprintf(g_log, "%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, buf);
-    fflush(g_log);
+    if (fflush(g_log) != 0) {  // the game's drive is gone: go on beside the user's own data, once
+        static bool moved = false; wchar_t at[MAX_PATH];
+        if (!moved) {
+            moved = true; const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", at, MAX_PATH);
+            if (n && n < MAX_PATH) if (FILE* f = _wfopen((std::wstring(at) + L"\\DeathStrandingVR_after_drive_loss.log").c_str(), L"w")) {
+                g_log = f;  // the old one stays open: closing it would only fail again
+                fprintf(f, "%02d:%02d:%02d.%03d LOG the game's drive could not be written any more, going on here\n%02d:%02d:%02d.%03d %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, buf);
+                fflush(f);
+            }
+        }
+    }
     LeaveCriticalSection(&g_logCs);
 }
 
@@ -94,7 +104,7 @@ static void IniPut(const wchar_t* sec, const wchar_t* key, int v) {
 }
 static void LoadSettings() {
     g_set.resolution = std::clamp(IniInt(L"VR", L"Resolution", 100), 50, 200);
-    g_set.hudMode = std::clamp(IniInt(L"HUD", L"Mode", 0), 0, 2);
+    g_set.hudMode = std::clamp(IniInt(L"HUD", L"Mode", 1), 0, 2);
     g_set.hudSize = std::clamp(IniInt(L"HUD", L"Size", 160), 40, 400);
     g_set.hudX = std::clamp(IniInt(L"HUD", L"Left", 0), -150, 150);
     g_set.hudY = std::clamp(IniInt(L"HUD", L"Up", -10), -150, 150);
@@ -106,7 +116,7 @@ static void LoadSettings() {
     g_set.menuKey = std::clamp(IniInt(L"Menu", L"Key", VK_INSERT), 1, 254);
     g_set.decoupledPitch = IniInt(L"VR", L"DecoupledPitch", 1) ? 1 : 0;
     g_set.worldScale = std::clamp(IniInt(L"VR", L"WorldScale", 100), 50, 200);
-    g_set.view = IniInt(L"VR", L"View", 0) == 1 ? 1 : 0;
+    g_set.view = IniInt(L"VR", L"View", 1) == 1 ? 1 : 0;  // FP75: this build is for first person: a new player starts in it
     g_resolutionNow = g_set.resolution;
 }
 static void SaveSettings() {
@@ -779,11 +789,13 @@ static void STDMETHODCALLTYPE H_Dispatch(ID3D12GraphicsCommandList* l, UINT a, U
     o_dispatch(l, a, b, c);
 }
 // Lab (build 277b): ExecuteIndirect in the draw census and drawskip (recorded as verts 0, inst = max command count; Steve's BTs are in no plain draw).
+static bool BtMaskCall(ID3D12GraphicsCommandList* l, void* ret); static void BtMaskEnd(ID3D12GraphicsCommandList* l);
 static void STDMETHODCALLTYPE H_ExecInd(ID3D12GraphicsCommandList* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 b, ID3D12Resource* c, UINT64 d) {
     InterlockedIncrement64(&c_execInd); if (t_bcJob) BcMark(l, 1);
     if ((g_drawCap | g_drawSkipN) && DrawProbeHit(_ReturnAddress(), 0, n, false)) return;
     if (g_rootOn) { RootDrawSeen(l, _ReturnAddress(), 2); if (BtExecInd(l, s, n, a, b, c, d, _ReturnAddress())) return; }
     o_execInd(l, s, n, a, b, c, d);
+    if (BtMaskCall(l, _ReturnAddress())) { o_execInd(l, s, n, a, b, c, d); BtMaskEnd(l); }  // FP70: each eye's BTs once more, for DLSS
 }
 
 // GPU time per frame: a timestamp either side of each submission on the game's queue, read back a few frames later, never waited on.
@@ -834,6 +846,7 @@ static bool StampSetup(ID3D12CommandQueue* q) {
     }
     return true;
 }
+static std::atomic<void (*)(ID3D12CommandQueue*)> g_afterExecute{nullptr};  // fp_mesh.inc
 static void STDMETHODCALLTYPE H_Execute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
     if (!g_gameQueue.load() && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
         g_gameQueue = q;
@@ -853,6 +866,7 @@ static void STDMETHODCALLTYPE H_Execute(ID3D12CommandQueue* q, UINT n, ID3D12Com
             o_execute(q, 1, before);
             o_execute(q, n, lists);
             o_execute(q, 1, after);
+            if (const auto f = g_afterExecute.load(std::memory_order_relaxed)) f(q);
             return;
         }
     }
@@ -1199,6 +1213,7 @@ static void STDMETHODCALLTYPE H_SetPso(ID3D12GraphicsCommandList* cl, ID3D12Pipe
 static thread_local D3D12_VIEWPORT t_vp{};
 static thread_local D3D12_RECT t_sc{};
 static thread_local UINT64 t_rtv = 0;
+static thread_local struct { ID3D12GraphicsCommandList* l; UINT n; BOOL one, ds; D3D12_CPU_DESCRIPTOR_HANDLE r[8], d; } t_rts{};  // what is being drawn to, to go back to it
 using FnSetVps = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_VIEWPORT*);
 using FnSetScs = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RECT*);
 using FnSetRts = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE*);
@@ -1288,6 +1303,20 @@ static void RootDrawSeen(ID3D12GraphicsCommandList* l, void* ret, int kind) {
             (unsigned long long)(static_cast<uint8_t*>(ret) - g_base), t_lastPso, l, b);
     }
 }
+// FP70: the BTs once more into a depth buffer of their own, to mend them after DLSS (bt_mask_xr.inc).
+static volatile int g_btSharp = 1;  // [Fix] BtSharp: 0 off, 1 BTs, 2 lab: the whole picture
+static std::atomic<uint64_t> g_btMaskFrame{0};
+static volatile LONG c_btMask = 0, c_btMaskNo = 0, c_btMaskUsed = 0;
+static void STDMETHODCALLTYPE H_SetRts(ID3D12GraphicsCommandList* l, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* r, BOOL one, const D3D12_CPU_DESCRIPTOR_HANDLE* d);
+static bool BtMaskBegin(ID3D12GraphicsCommandList* l) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h;
+    if (g_btSharp != 1 || !o_setRts || t_rts.l != l || !t_rts.n || !t_rts.ds || !XrBtMaskDsv(&h)) { if (g_btSharp == 1) InterlockedIncrement(&c_btMaskNo); return false; }
+    o_setRts(l, 0, nullptr, FALSE, &h);
+    g_btMaskFrame = g_presentCount.load() + 1;  // emptied after use in btm::Mend: the eyes' lists are recorded side by side, a clear here could land after the other eye's BTs
+    return true;
+}
+static bool BtMaskCall(ID3D12GraphicsCommandList* l, void* ret) { return g_btSharp == 1 && uintptr_t(static_cast<uint8_t*>(ret) - g_base) == kBtCall && BtMaskBegin(l); }
+static void BtMaskEnd(ID3D12GraphicsCommandList* l) { o_setRts(l, t_rts.n, t_rts.r, t_rts.one, &t_rts.d); InterlockedIncrement(&c_btMask); }
 static bool BtExecInd(ID3D12GraphicsCommandList* l, ID3D12CommandSignature* s, UINT n, ID3D12Resource* a, UINT64 b, ID3D12Resource* c, UINT64 d, void* ret) {
     if (!g_btFix || g_btParam < 0 || g_btParam > 15 || uintptr_t(static_cast<uint8_t*>(ret) - g_base) != kBtCall || RootView() != 1 || t_root.l != l) return false;
     InterlockedIncrement(&c_btSeen);
@@ -1305,8 +1334,11 @@ static bool BtExecInd(ID3D12GraphicsCommandList* l, ID3D12CommandSignature* s, U
     if (mode != 1) { if (k == 1) o_setRootTable(l, p, D3D12_GPU_DESCRIPTOR_HANDLE{v0}); else o_setRootCbv(l, p, v0); }
     o_setVps(l, 1, &vp0); o_setScs(l, 1, &sc0);
     o_execInd(l, s, n, a, b, c, d);
+    const bool mask = BtMaskBegin(l);
+    if (mask) o_execInd(l, s, n, a, b, c, d);
     o_setVps(l, 1, &vp1); o_setScs(l, 1, &sc1);
     if (k == 1) o_setRootTable(l, p, D3D12_GPU_DESCRIPTOR_HANDLE{v1}); else o_setRootCbv(l, p, v1);
+    if (mask) { o_execInd(l, s, n, a, b, c, d); BtMaskEnd(l); }
     InterlockedIncrement(&c_btDrawn);
     return true;
 }
@@ -1321,6 +1353,7 @@ static void RootProbeInstall() {
         {40, reinterpret_cast<void*>(&H_SetRootSrv), reinterpret_cast<void**>(&o_setRootSrv), "SetGraphicsRootShaderResourceView"},
         {21, reinterpret_cast<void*>(&H_SetVps), reinterpret_cast<void**>(&o_setVps), "RSSetViewports"},
         {22, reinterpret_cast<void*>(&H_SetScs), reinterpret_cast<void**>(&o_setScs), "RSSetScissorRects"},
+        {46, reinterpret_cast<void*>(&H_SetRts), reinterpret_cast<void**>(&o_setRts), "OMSetRenderTargets"},
         {25, reinterpret_cast<void*>(&H_SetPso), reinterpret_cast<void**>(&o_setPso), "SetPipelineState"}};
     for (auto& x : e) {
         if (*x.orig) continue;  // already in (draw probe or DumpShaders)
@@ -1339,6 +1372,8 @@ static void BtReport() {
 }
 static void STDMETHODCALLTYPE H_SetRts(ID3D12GraphicsCommandList* l, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* r, BOOL one, const D3D12_CPU_DESCRIPTOR_HANDLE* d) {
     t_rtv = (n && r) ? r[0].ptr : 0;
+    t_rts.l = l; t_rts.n = r ? std::min(n, 8u) : 0; t_rts.one = one; t_rts.ds = d != nullptr; if (d) t_rts.d = *d;
+    for (UINT i = 0; i < (one ? std::min(t_rts.n, 1u) : t_rts.n); ++i) t_rts.r[i] = r[i];
     o_setRts(l, n, r, one, d);
 }
 using FnFullRect = void*(__fastcall*)(void*, void*, void*, void*, uintptr_t, uintptr_t);
@@ -1529,7 +1564,30 @@ static bool EyeDlssEval(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Parameter
     return true;
 }  // lab: dlsstrace <frames> logs one compact line per DLSS evaluate
 static void RbAtDlss(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Parameter* p);  // rebuild.inc, step 3
+static NVSDK_NGX_Result NgxEvalInner(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Handle* h, const NVSDK_NGX_Parameter* p, PFN_NVSDK_NGX_ProgressCallback cb);
+static float g_btJit = 1; static const uint64_t kBtLinger = 24;  // lab btjit: the sign of the shift that takes the frame's jitter out
+static void BtMend(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Parameter* p) {
+    static uint64_t last = 0;
+    if (!g_btSharp) return;
+    XrBtMend in{}; p->Get(NVSDK_NGX_Parameter_Depth, &in.depth); p->Get(NVSDK_NGX_Parameter_Output, &in.out);
+    if (!in.depth || !in.out || !XrBtMaskReady(in.depth, in.out)) return;
+    const uint64_t f = g_btMaskFrame.load(), now = g_presentCount.load() + 1;
+    if (g_btSharp == 1 && (!f || now - f > kBtLinger)) return;  // no BT for a while
+    p->Get(NVSDK_NGX_Parameter_Color, &in.color); p->Get(NVSDK_NGX_Parameter_MotionVectors, &in.motion);
+    if (!in.color || !in.motion) return;
+    const float w = float(in.depth->GetDesc().Width), x = NgxF(p, NVSDK_NGX_Parameter_MV_Scale_X), jx = NgxF(p, NVSDK_NGX_Parameter_Jitter_Offset_X), jy = NgxF(p, NVSDK_NGX_Parameter_Jitter_Offset_Y);
+    in.mv[0] = std::fabs(x) > w * 0.35f ? x * 0.5f : x; in.mv[1] = NgxF(p, NVSDK_NGX_Parameter_MV_Scale_Y);  // both eyes in one picture: half as wide
+    in.jitter[0] = jx * g_btJit; in.jitter[1] = jy * g_btJit;
+    in.now = f && now - f <= 1; in.all = g_btSharp == 2; in.first = now - last > 2; last = now;
+    if (!XrBtMendRun(cl, in)) return;
+    const LONG k = InterlockedIncrement(&c_btMaskUsed); if (k == 1 || k % 3000 == 0) Log("BTMASK %ld pictures mended, BT draws %ld, without %ld; vectors %.0f %.0f, jitter %.3f %.3f", k, c_btMask, c_btMaskNo, in.mv[0], in.mv[1], jx, jy);
+}
 static NVSDK_NGX_Result NVSDK_CONV H_NgxEval(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Handle* h, const NVSDK_NGX_Parameter* p, PFN_NVSDK_NGX_ProgressCallback cb) {
+    const NVSDK_NGX_Result r = NgxEvalInner(cl, h, p, cb);
+    if (p && c_ngxEval > 3 && !NVSDK_NGX_FAILED(r)) { __try { BtMend(cl, p); } __except (EXCEPTION_EXECUTE_HANDLER) { g_btSharp = 0; Log("BTMASK faulted: off"); } }
+    return r;
+}
+static NVSDK_NGX_Result NgxEvalInner(ID3D12GraphicsCommandList* cl, const NVSDK_NGX_Handle* h, const NVSDK_NGX_Parameter* p, PFN_NVSDK_NGX_ProgressCallback cb) {
     const LONG n = InterlockedIncrement(&c_ngxEval);
     g_lastNgxMs = GetTickCount64();
     if (p && n > 3) { __try { RbAtDlss(cl, p); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("REBUILD copy faulted"); } }
@@ -2077,7 +2135,7 @@ static void DrawProbeInstall() {
         {22, reinterpret_cast<void*>(&H_SetScs), reinterpret_cast<void**>(&o_setScs), "RSSetScissorRects"},
         {46, reinterpret_cast<void*>(&H_SetRts), reinterpret_cast<void**>(&o_setRts), "OMSetRenderTargets"}};
     for (auto& x : e) {
-        if (x.slot == 25 && o_setPso) continue;  // already there with DumpShaders
+        if (*x.orig) continue;  // already there with DumpShaders or the BT fix
         MH_STATUS st = MH_CreateHook(g_clVt[x.slot], x.det, x.orig);
         if (st == MH_OK) st = MH_EnableHook(g_clVt[x.slot]);
         Log("LAB draw probe hook %s: %s", x.n, st == MH_OK ? "in place" : MH_StatusToString(st));
@@ -2719,7 +2777,7 @@ static void CamSmooth(double* pos, float* R, float* F, float* U) {
 }
 
 static volatile int g_uiFull = 0;                   // lab: the whole UI target to the slot (both halves), to compare them
-static volatile bool g_heldMenuOn = false;
+static volatile bool g_heldMenuOn = false, g_heldLook = false;  // g_heldLook: under it the world is still drawn and the head is free (FP64)
 template <class T> static bool Hook(int s, void* det, T* orig);
 static volatile int g_heldMenuWhole = 1;
 #include "markers.inc"
@@ -2728,7 +2786,7 @@ static volatile int g_heldMenuWhole = 1;
 static void FpScanApply();
 static void FpScanTest();
 static void FpScanInstall();
-static void FpGrabInstall();
+static void FpGrabInstall(); static void FpMagInstall();
 static void FpBuzzTick();
 // The eye camera for one eye from the game's camera block (in place). Also kept in g_eyeCam for the rebuild (step 3).
 static void EyeCam(uint8_t* copy, int eyeIdx) {
@@ -2745,8 +2803,8 @@ static void EyeCam(uint8_t* copy, int eyeIdx) {
     float* U = reinterpret_cast<float*>(copy + 0x30);  // up (z up world)
     float* e = reinterpret_cast<float*>(copy + 0x40);  // near, far, top, bottom, left, right
     if (g_headPose && g_poseValid) {
-        const XrEyePose& p = g_pose[(g_swapEyes ? 1 - eyeIdx : eyeIdx) ^ (g_swapRects ? 1 : 0)];
-        g_mkPose[eyeIdx] = p;
+        XrEyePose p = g_pose[(g_swapEyes ? 1 - eyeIdx : eyeIdx) ^ (g_swapRects ? 1 : 0)];
+        g_mkPose[eyeIdx] = p; if (!g_fpOn) FpStageTurn(p);
         const int parts = g_devSamePoint ? (2 | 4) : g_headPose;  // lab bits: 1 position, 2 rotation, 4 frustum (1 = all three, the normal setting)
         // OpenXR (x right, y up, -z forward) to the game camera's own axes, then to the world.
         float r0[3] = {R[0], R[1], R[2]}, f0[3] = {F[0], F[1], F[2]}, u0[3] = {U[0], U[1], U[2]};
@@ -3736,9 +3794,13 @@ struct MeshProbe { const char* name; const char* sig; volatile LONG calls, one, 
 static MeshProbe g_meshProbe[2] = {
     { "SimpleGeneratedMesh", "40 53 56 41 54 41 55 41 57 48 83 EC 50 48 83 79 34 00 48 8D 71 A0 4C 8B" },
     { "RopeMesh", "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 E0 FB FF FF" } };
+static void FpMeshCarry(uint8_t* d);  // fp_lines.inc
+static void FpMeshBack();
 template <int I> static void* __fastcall H_MeshPrep(uint8_t* d, void* b, void* c, void* e, void* f, void* g, void* h, void* k) {
     MeshProbe& m = g_meshProbe[I];
+    if constexpr (I == 0) FpMeshCarry(d);
     void* r = m.orig(d, b, c, e, f, g, h, k);
+    if constexpr (I == 0) FpMeshBack();
     InterlockedIncrement(&m.calls);
     if (g_rectsFor == 2 && d) {
         __try {
@@ -5602,7 +5664,7 @@ static void* __fastcall H_Final(void* a, void* b, void* c, void* d, void* e, voi
         if (m.rightOnly && MirStereo()) m.altEye = g_mirParity;  // build 288 lab: only this eye was drawn, in the right half
         m.marks.n = 0;
         if (g_mkMode == 1 && g_mkDrawn && g_mkSerial == m.serial && !m.mono && !m.leftOnly && !m.rightOnly) m.marks = g_mkFrame;
-        m.lines.n = 0; m.lines.gun.on = false;
+        m.lines.n = m.lines.nRing = m.lines.nBeam = 0; m.lines.gun.on = m.lines.sight.on = false;
         if (m.serial && !m.mono && !m.leftOnly && !m.rightOnly && m.altEye < 0) FpLineFill(m.lines, m.serial);
         m.uiPass = g_onceNow ? 1 : g_onceTest ? 2 : 0;
         g_onceNow = g_onceTest = false;
@@ -5649,7 +5711,7 @@ static void* __fastcall H_Present(void* sc) {
                 int mirRect[4] = {rightRect[0], m.rect[1], rightRect[0] + 2 * (rightRect[2] - rightRect[0]), m.rect[3]};
                 const bool ok = XrSubmitFrame(m.scene, m.sceneState, m.leftOnly ? halfRect : mirAlt ? mirRect : m.rightOnly ? rightRect : m.rect, m.ui, m.uiState, m.serial,
                                               m.leftOnly || (m.rightOnly && !mirAlt), !(g_uiFull || heldWhole), mirAlt ? m.altEye : m.rightOnly ? -1 : m.altEye,
-                                              m.marks.n && !g_uiFull && !heldWhole ? &m.marks : nullptr, m.uiPass, m.lines.n || m.lines.gun.on ? &m.lines : nullptr);
+                                              m.marks.n && !g_uiFull && !heldWhole ? &m.marks : nullptr, m.uiPass, m.lines.n || m.lines.gun.on || m.lines.sight.on || m.lines.nRing || m.lines.nBeam ? &m.lines : nullptr);
                 if (!ok) InterlockedIncrement64(&c_submitFail);
                 if (g_gtrMax) GTrace('P', m.serial, ok ? 1 : 0, uint32_t(head - tail));
             }
@@ -5886,7 +5948,7 @@ static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static std::atomic<bool> g_menuOpen{false}, g_padSwallow{false}, g_keysSwallow{false}, g_menuKeys{false};
 static std::atomic<bool> g_menuDs{false};  // the menu was last driven by a DualSense: show its button names
 static int g_menuTab = 0, g_menuRow = 0;
-enum Item { I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPARMS, I_FPGRAB, I_FPRACK };
+enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK };
 struct Tab { const wchar_t* name; std::vector<Item> items; };
 // Build 52 (Steve, 2026-11-29): player options only, no tab longer than the six rows the panel shows (no scrolling).
 // The test rows (occlusion culling, light tile lists, both eyes from one point) are gone from the menu; their lab commands stay.
@@ -5896,10 +5958,10 @@ struct Tab { const wchar_t* name; std::vector<Item> items; };
 // their ini keys, defaults and lab commands are unchanged. Picture moved to HUD, Close menu to MENU, the MORE tab is gone.
 // [VR] ShowTestTab=1 adds two tabs for headset testing: FIXES (the always-on fixes, snapshot) and TEST (the test rows).
 static const Tab kTabs[] = {
-    {L"GENERAL", {I_RECENTER, I_VIEW, I_WORLDSCALE, I_PITCH, I_RES, I_STEREO}},
-    {L"1ST PERSON", {I_FPBOB, I_FPHIDE, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPARMS, I_FPGRAB, I_FPRACK}},
-    {L"GRAPHICS", {I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
-    {L"HUD", {I_HUDMODE, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
+    {L"GENERAL", {I_RECENTER, I_VIEW, I_FPDS2, I_FPMOVES, I_FPSNAP, I_WORLDSCALE, I_PITCH, I_RES, I_STEREO}},
+    {L"1ST PERSON", {I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
+    {L"GRAPHICS", {I_BTSHARP, I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
+    {L"HUD", {I_HUDMODE, I_FPWRIST, I_FPWRISTCM, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
     {L"MENU", {I_MSIZE, I_MX, I_MY, I_MDIST, I_CLOSE}},
     // Build 248 (Steve, 2026-12-13): DEVELOPER tab always shown, for his headset snapshots.
     {L"DEVELOPER", {I_SNAP, I_SNAPSERIES, I_ROUTELINE, I_RINGS, I_LASER, I_GUNLINE, I_SCANMARKS}},
@@ -6022,6 +6084,26 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
         wcscpy_s(name, L"Hide nearer than"); swprintf_s(value, L"%d cm", g_fpNear);
         swprintf_s(tip, L"First person: everything closer to your eyes than this is not drawn. Raise it if a collar or hood gets in the way. Too high also cuts holes in things you stand close to.");
         break;
+    case I_FPWRIST:
+        wcscpy_s(name, L"HUD on the wrist"); wcscpy_s(value, g_fpWrist ? L"On" : L"Off");
+        swprintf_s(tip, L"First person with VR controllers: ammo, tools, stamina, battery and likes show on your wrist (left; right with the old controls). Turn the back of your arm towards you to read them. They come back ahead of you while a wheel is open.");
+        break;
+    case I_FPMOVES:
+        wcscpy_s(name, L"Hand moves"); wcscpy_s(value, g_fpMoves ? L"On" : L"Off");
+        swprintf_s(tip, L"With our old controls: hand to the ear, mouth or hip, punches, swinging a package, arms up to jump, arms swinging to run, thumb up, ducking, steering with both hands.");
+        break;
+    case I_FPSNAP:
+        wcscpy_s(name, L"Turning"); if (g_fpSnap) swprintf_s(value, L"Snap %d degrees", g_fpSnap); else wcscpy_s(value, L"Smooth");
+        swprintf_s(tip, L"First person on foot: turn smoothly with the right stick, or in steps.");
+        break;
+    case I_FPDS2:
+        wcscpy_s(name, L"VR controls"); wcscpy_s(value, g_fpDs2 ? L"Death Stranding 2 mod" : L"Our old ones");
+        swprintf_s(tip, L"With VR controllers in first person: the same buttons and hand moves as the Death Stranding 2 VR mod, or the ones this build had before.");
+        break;
+    case I_FPWRISTCM:
+        wcscpy_s(name, L"Wrist HUD size"); swprintf_s(value, L"%d cm", g_fpWristCm);
+        swprintf_s(tip, L"Width of the picture on your wrist.");
+        break;
     case I_FPRACK:
         wcscpy_s(name, L"Tool rack"); wcscpy_s(value, g_fpRack ? L"On" : L"Off");
         swprintf_s(tip, L"First person with VR controllers: reach behind your lower back and close the grip for the last tool or weapon, or to put it away. Keep it closed there for the wheel, pick with the right stick.");
@@ -6038,6 +6120,46 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
         wcscpy_s(name, L"Aim with"); wcscpy_s(value, g_fpHandAim ? L"Right hand" : L"Head");
         swprintf_s(tip, L"First person with VR controllers: Right hand sends your shots where the right controller points. Head sends them where you look, as with a normal controller.");
         break;
+    case I_FPSTOCK:
+        wcscpy_s(name, L"Two hands on a gun"); wcscpy_s(value, g_fpStock ? L"Both aim" : L"Right hand aims");
+        swprintf_s(tip, L"First person with VR controllers: hold a long gun with the left hand too and it points along the line between your hands, steadier at your shoulder. Right hand aims leaves that to the right hand alone.");
+        break;
+    case I_FPLOOK:
+        wcscpy_s(name, L"Look around in menus"); wcscpy_s(value, g_fpLookOn ? L"On" : L"Off"); swprintf_s(tip, L"First person: the map and the other menus lie over the world, which is still drawn, so you can turn your head. Off: the game's still picture.");
+        break;
+    case I_FPSIGHT:
+        wcscpy_s(name, L"Gun sights"); wcscpy_s(value, g_fpSightOn == 1 ? L"Gun's own" : g_fpSightOn ? L"Red dot" : L"Game"); swprintf_s(tip, L"First person: the sight on a gun is glass you look through, with the gun's own reticle, or a red one, that stays where the shots go. Game leaves the painted screen.");
+        break;
+    case I_FPSTRAP:
+        wcscpy_s(name, L"Balance"); wcscpy_s(value, g_fpStrapOnly ? L"Straps only" : L"Any grip");
+        swprintf_s(tip, L"First person with VR controllers. Any grip: a closed hand balances wherever it is. Straps only: you must grab the backpack's straps, at the front of your shoulders.");
+        break;
+    case I_BTSHARP:
+        wcscpy_s(name, L"BTs"); wcscpy_s(value, g_btSharp ? L"Sharp" : L"Game");
+        swprintf_s(tip, L"Sharp: DLSS no longer smears the specks that BTs are made of. Game: as the game does it, softer. Only with DLSS.");
+        break;
+    case I_FPODR:
+        wcscpy_s(name, L"Scanner"); wcscpy_s(value, g_fpOdrView ? L"In view" : L"On the shoulder");
+        swprintf_s(tip, L"First person: In view brings the working scanner forward to the left edge of what you see, so you can tell where the nearest BT is. It always points the way the game points it.");
+        break;
+    case I_FPHOOD:
+        wcscpy_s(name, L"Hood and hat back"); swprintf_s(value, L"%d cm", g_fpHoodBack);
+        swprintf_s(tip, L"First person: how far hat and hood sit back on your head. While the scanner works at least 12 cm, so that BTs stay in sight. Only when Hide Sam's head is on Not hat, hood.");
+        break;
+    case I_FPCHEST:
+        wcscpy_s(name, L"Upper body"); wcscpy_s(value, g_fpChestOn ? L"Shoulders" : L"Look");
+        swprintf_s(tip, L"First person with VR controllers. Shoulders: Sam's chest turns half way between where you look and where your shoulders face, worked out from your hands. Look: it only follows your head.");
+        break;
+    case I_FPSIZE:
+        wcscpy_s(name, L"Calibrate body");
+        if (g_fpLearn.on) { if (g_fpLearn.still > 0) swprintf_s(value, L"Hold still: %.0f", std::ceil(g_fpLearn.Left(Now()))); else wcscpy_s(value, L"Arms out..."); }
+        else if (g_fpSized) swprintf_s(value, L"%.0f cm", g_fpSize.span * 100); else wcscpy_s(value, L"Not done");
+        swprintf_s(tip, L"Press A or Enter, look straight ahead and hold both arms straight out to the sides at shoulder height, like a T, for 2 seconds. Both controllers buzz when it is done.");
+        break;
+    case I_FPCOCK:
+        wcscpy_s(name, L"Cock by hand"); wcscpy_s(value, g_fpCockOn ? L"On" : L"Off");
+        swprintf_s(tip, L"First person with VR controllers: after loading a gun that was empty, pull its charging handle or slide back with the left hand before it fires.");
+        break;
     case I_FPBEAM:
         wcscpy_s(name, L"Aiming line"); wcscpy_s(value, g_fpHandBeam ? L"On" : L"Off");
         swprintf_s(tip, L"First person with VR controllers: a thin line from your right hand while you aim, for every weapon.");
@@ -6053,6 +6175,10 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
     case I_FPBOB:
         wcscpy_s(name, L"Head motion"); wcscpy_s(value, g_fpBob == 0 ? L"Little" : g_fpBob == 1 ? L"Most" : L"All");
         swprintf_s(tip, L"First person: how closely the view stays with Sam's head. Little is calm but his body moves away from under you; Most only takes out the shaking.");
+        break;
+    case I_FPGLASS:
+        wcscpy_s(name, L"Glasses"); wcscpy_s(value, g_fpGlasses == 1 ? L"On" : g_fpGlasses ? L"Clear lenses" : L"Off");
+        swprintf_s(tip, L"First person: the glasses Sam wears are in front of your eyes. Needs Hide Sam's head on Not hat, hood. Clear lenses keeps the frame and takes the coloured glass away. Put them on with D-pad up held, then A.");
         break;
     case I_FPHIDE:
         wcscpy_s(name, L"Hide Sam's head"); wcscpy_s(value, g_fpHide == 0 ? L"Off" : g_fpHide == 1 ? L"All" : L"Not hat, hood");
@@ -6289,8 +6415,9 @@ static void MenuDraw() {
     const int rowTop = 136, rowH = 58;
     wchar_t tip[512] = L"";
     SelectObject(dc, rowF);
-    for (size_t i = 0; i < tab.items.size(); ++i) {
-        const int top = rowTop + int(i) * rowH;
+    const int all = int(tab.items.size()), first = std::clamp(g_menuRow - 3, 0, std::max(0, all - 6));  // FP69: six rows fit, longer tabs scroll
+    for (size_t i = size_t(first); i < tab.items.size() && int(i) < first + 6; ++i) {
+        const int top = rowTop + (int(i) - first) * rowH;
         const bool s = int(i) == g_menuRow;
         wchar_t name[64], value[64], t[512];
         ItemText(tab.items[i], name, value, t);
@@ -6312,6 +6439,7 @@ static void MenuDraw() {
         }
     }
     // Explanation area.
+    if (all > 6) { const int h = 6 * rowH; fill(kMenuW - 30, rowTop, kMenuW - 28, rowTop + h, rule); fill(kMenuW - 32, rowTop + h * first / all, kMenuW - 26, rowTop + h * (first + 6) / all, sel); }  // where in the list
     const int tipTop = rowTop + 6 * rowH + 10, tipBottom = kMenuH - 64;
     fill(40, tipTop, kMenuW - 40, tipTop + 1, rule);
     fill(40, tipTop + 14, 42, tipBottom - 8, sel);
@@ -6408,11 +6536,27 @@ static void MenuChange(int dir) {
     case I_FPHEIGHT: if (dir) { g_fpUp = std::clamp(g_fpUp + 2 * s, -20, 40); FpSave(); } break;
     case I_FPFWD: if (dir) { g_fpFwd = std::clamp(g_fpFwd + 2 * s, -20, 60); FpSave(); } break;
     case I_FPNEAR: if (dir) { g_fpNear = std::clamp(g_fpNear + 2 * s, 2, 60); FpSave(); } break;
+    case I_FPWRIST: g_fpWrist = !g_fpWrist; FpSave(); Log("SETTINGS HUD on the wrist: %s", g_fpWrist ? "on" : "off"); break;
+    case I_FPMOVES: g_fpMoves = !g_fpMoves; XrSetMoves(g_fpMoves != 0); FpSave(); Log("SETTINGS hand moves: %s", g_fpMoves ? "on" : "off"); break;
+    case I_FPSTRAP: g_fpStrapOnly = !g_fpStrapOnly; XrSetStrapOnly(g_fpStrapOnly != 0); FpSave(); Log("SETTINGS balance: %s", g_fpStrapOnly ? "straps only" : "any grip"); break;
+    case I_BTSHARP: g_btSharp = g_btSharp ? 0 : 1; IniPut(L"Fix", L"BtSharp", g_btSharp); Log("SETTINGS sharp BTs: %s", g_btSharp ? "on" : "off"); break;
+    case I_FPODR: g_fpOdrView = !g_fpOdrView; FpSave(); Log("SETTINGS scanner: %s", g_fpOdrView ? "in view" : "on the shoulder"); break;
+    case I_FPHOOD: if (dir) { g_fpHoodBack = std::clamp(g_fpHoodBack + dir, 0, 15); FpSave(); Log("SETTINGS hood back %d cm", g_fpHoodBack); } break;
+    case I_FPCHEST: g_fpChestOn = !g_fpChestOn; FpSave(); Log("SETTINGS upper body: %s", g_fpChestOn ? "shoulders" : "look"); break;
+    case I_FPSIZE: if (dir == 0) { g_fpLearn.Start(Now()); Log("FPB body calibration: waiting for the T pose"); } break;
+    case I_FPSNAP: g_fpSnap = std::clamp(dir ? g_fpSnap + 15 * s : g_fpSnap ? 0 : 45, 0, 90); FpSave(); Log("SETTINGS snap turn: %d", g_fpSnap); break;
+    case I_FPDS2: g_fpDs2 = !g_fpDs2; XrSetDs2(g_fpDs2 != 0); FpSave(); Log("SETTINGS VR controls: %s", g_fpDs2 ? "Death Stranding 2 mod" : "our old ones"); break;
+    case I_FPWRISTCM: if (dir) { g_fpWristCm = std::clamp(g_fpWristCm + s, 5, 30); FpSave(); } break;
     case I_FPRACK: g_fpRack = !g_fpRack; FpSave(); Log("SETTINGS tool rack: %s", g_fpRack ? "on" : "off"); break;
     case I_FPGRAB: g_fpGrab = !g_fpGrab; FpSave(); Log("SETTINGS grab packages: %s", g_fpGrab ? "by hand" : "the game's"); break;
     case I_FPARMS: g_fpArms = !g_fpArms; FpSave(); Log("SETTINGS arms: %s", g_fpArms ? "your hands" : "the game's"); break;
     case I_FPHAND: g_fpHandAim = !g_fpHandAim; FpSave(); Log("SETTINGS aim with the %s", g_fpHandAim ? "right hand" : "head"); break;
     case I_FPBEAM: g_fpHandBeam = !g_fpHandBeam; FpSave(); break;
+    case I_FPSTOCK: g_fpStock = !g_fpStock; FpSave(); break;
+    case I_FPSIGHT: g_fpSightOn = (g_fpSightOn + 1) % 3; FpSave(); break;
+    case I_FPGLASS: g_fpGlasses = (g_fpGlasses + (dir < 0 ? 2 : 1)) % 3; FpSave(); Log("SETTINGS glasses %d", g_fpGlasses); break;
+    case I_FPLOOK: g_fpLookOn = !g_fpLookOn; FpSave(); break;
+    case I_FPCOCK: g_fpCockOn = !g_fpCockOn; FpSave(); break;
     case I_FPTILT: g_fpTiltMode = (g_fpTiltMode + (dir < 0 ? 2 : 1)) % 3; FpSave(); Log("SETTINGS vehicle tilt %d", g_fpTiltMode); break;
     case I_FPVEH: g_fpVehicles = !g_fpVehicles; FpSave(); Log("SETTINGS vehicles in %s person", g_fpVehicles ? "first" : "third"); break;
     case I_FPBOB: g_fpBob = (g_fpBob + (dir < 0 ? 2 : 1)) % 3; FpSave(); break;
@@ -7057,11 +7201,24 @@ static void PollMenu() {
     }
     const bool front = GameInFront();
     auto key = [front](int vk) { return front && ((o_asyncKey ? o_asyncKey(vk) : GetAsyncKeyState(vk)) & 0x8000) != 0; };
+    if (g_fpLearn.on) {  // FP69: the T pose
+        XrEyePose q[2]; const bool ok = g_poseValid && XrHand(0, &q[0], true) && XrHand(1, &q[1], true); static int shown = -1;
+        if (!g_menuOpen) { g_fpLearn.on = false; Log("FPB body calibration: menu closed, nothing learnt"); }
+        else {
+            const V3 f = QRot(g_pose[0], {0, 0, -1}); const float eye[3] = {(g_pose[0].px + g_pose[1].px) * 0.5f, (g_pose[0].py + g_pose[1].py) * 0.5f, (g_pose[0].pz + g_pose[1].pz) * 0.5f};
+            float hand[2][3] = {}; if (ok) for (int h = 0; h < 2; ++h) { hand[h][0] = q[h].px; hand[h][1] = q[h].py; hand[h][2] = q[h].pz; }
+            const int is = g_fpLearn.Step(Now(), ok, eye, std::atan2(f.x, -f.z), hand);
+            if (is == 2) { g_fpSize = g_fpLearn.got; g_fpSized = true; FpSave(); g_fpTapAt[0] = g_fpTapAt[1] = Now(); Log("FPB body calibration: hand to hand %.2f m, shoulders %.2f m under and %.2f m behind the eyes", g_fpSize.span, g_fpSize.drop, g_fpSize.back); }
+            if (is == 3) Log("FPB body calibration: no T pose seen for 25 s, nothing learnt");
+            const int show = is * 10 + (g_fpLearn.still > 0 ? int(std::ceil(g_fpLearn.Left(Now()))) : 9); if (show != shown) { shown = show; MenuDraw(); }
+        }
+    }
     // Release the swallow once everything is let go.
     if (g_padSwallow && !g_menuOpen && buttons == 0) g_padSwallow = false;
     const bool anyKey = key(VK_UP) || key(VK_DOWN) || key(VK_LEFT) || key(VK_RIGHT) || key(VK_RETURN) || key(VK_ESCAPE) || key(VK_PRIOR) || key(VK_NEXT) || key(g_set.menuKey);
     if (g_keysSwallow && !g_menuOpen && !anyKey) g_keysSwallow = false;
     if (buttons) g_menuDs = src == 7;
+    if (XrPanelAsked()) { g_menuKeys = false; if (g_menuOpen) MenuClose(); else MenuOpen(); return; }  // the VR controllers' menu button (FP40)
     // Open/close: both sticks held 0.5 s, or the menu key.
     static ULONGLONG chordSince = 0;
     static bool chordDone = false, keyWas = false;
@@ -7156,7 +7313,34 @@ static DWORD WINAPI MenuThread(void*) {
         Sleep(16);
         IntroPoll();
         FpBuzzTick();
-        { const bool menus = g_menuOpen.load() || g_heldMenuOn; XrSetPadPlay(menus ? 0 : g_fpOn && Now() - g_fpLast < 0.5 ? 1 : FpWanted() && !g_fpOn && g_fpParent.load() && !g_fpVehicle.load() && !(g_pCap60 && *g_pCap60) ? 2 : 0); }
+        static uint64_t shows = 0; static double showAt = 0;  // when the game last showed a picture
+        static double resumeAt = 0;  // pictures again after a standstill: first person needs a moment to follow (FP62: the hands let go of everything there)
+        if (const uint64_t c = g_presentCount.load(); c != shows) { shows = c; const double t = Now(); if (t - showAt > 0.2) resumeAt = t; showAt = t; }
+        // Quiet while pictures go on: first person is over (menu, loading). Quiet because the whole game stands still: nothing changed, the hands' moves go on (FP51).
+        const double fpQuiet = Now() - g_fpLast; const bool fpLive = fpQuiet < 0.5 || (fpQuiet < 10.0 && (showAt - g_fpLast < 0.3 || Now() - resumeAt < 0.3));
+        { const bool menus = g_menuOpen.load() || g_heldMenuOn; XrSetPadPlay(g_pCap60 && *g_pCap60 && !g_menuOpen.load() && !g_fpOn ? 4 : menus || Now() - g_fpRoomSeen.load() < 0.5 ? 0 : g_fpOn && fpLive ? (g_fpVehicle.load() ? 3 : 1) : FpWanted() && !g_fpOn && g_fpParent.load() && !g_fpVehicle.load() && !(g_pCap60 && *g_pCap60) ? 2 : 0); }
+        {
+            const bool foot = g_fpOn && fpLive && !g_menuOpen.load() && !g_heldMenuOn && !g_fpVehicle.load();
+            {   // what the hands' gestures need to know
+                const double t = Now(); const FpHeadNow h = FpHeadGet(); static int low = 0;
+                if (t - h.t < 0.5) low = h.off[2] < (low ? 1.08f : 0.95f);  // Sam's head over his feet: crouched about 0.7 m, standing 1.2 to 1.55 (our logs)
+                static bool armed_ = false, stood_ = false; static double again_ = 0; if (fpQuiet > 0.2) stood_ = true; else if (stood_ && fpQuiet < 0.1) { stood_ = false; again_ = t; }  // while the game stands still, and right after, what he held he still holds
+                if (fpQuiet < 0.1 || fpQuiet > 1.5) armed_ = t - g_fpHeldAt[1].load() < 0.5 || (t - again_ < 0.4 && armed_);
+                XrSetWorld(armed_, t - g_fpTipAt.load() < 0.25 && std::fabs(g_fpTip.load()) > 0.12f && std::fabs(g_fpTip.load()) < 0.7f, g_menuOpen.load(), foot && t - h.t < 0.5 ? low : -1);
+                for (int k = 0; k < 2; ++k) if (XrTick(k)) g_fpTapAt[k] = t;
+            }
+            XrSetWrist(g_fpWrist && foot, g_fpWristCm / 100.0f, g_fpWristBack / 100.0f, g_fpWristOff / 100.0f);
+            // One HUD picture a session, a second into the first aiming with a weapon: shows where the ammo is, for the wrist later.
+            static bool took = false; static double since = 0; VrPad v;
+            if (!took && g_fpWrist && foot && XrPad(&v) && v.lt > 0.6f && !v.gripOnly && Now() - g_fpHeldAt[1].load() < 0.5) {
+                if (!since) since = Now();
+                else if (Now() - since > 1.0) {
+                    took = true; CreateDirectoryW((g_dir + L"vrlab_snaps").c_str(), nullptr);
+                    SYSTEMTIME t; GetLocalTime(&t); wchar_t n[64]; swprintf_s(n, L"DSVR_%04d%02d%02d_%02d%02d%02d_aim.jpg", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+                    XrSnapshot((g_dir + L"vrlab_snaps\\" + n).c_str()); Log("WRIST picture of the HUD while aiming: %ls", n);
+                }
+            } else since = 0;
+        }
         if (!g_vr.load()) continue;
         // The game ignores the pad while it is not the active app; the headset usually has the focus.
         if (g_forceFocus && g_pApp && *g_pApp) (*g_pApp)[0x68] = 1;
@@ -7256,6 +7440,21 @@ static void HeldMenuCheck() {
     const bool heldFrame = byScratch || byLayout;
     if (heldFrame) { ++g_heldRun; g_drawnRun = 0; } else { ++g_drawnRun; g_heldRun = 0; }
     const bool want = g_heldMenuFix && (g_heldMenuOn ? g_drawnRun < 2 : g_heldRun >= 8);
+    {   // FP64
+        static double drawn = 0; if (!byScratch) drawn = now; 
+        // A terminal is a cutscene to the game, with its menu coming up right after. A menu that comes later in a cutscene (pause, skip) is none.
+        // After the menu Sam is given a moment to step back; a real scene that follows gets the game's camera.
+        static double rose = 0, menuAt = 0; static bool was = false; const bool cut = g_pCap60 && *g_pCap60, menu = g_heldMenuOn || want;
+        if (cut && !was) { rose = now; if (g_fpLookOn && FpWanted() && now - g_fpTermAt.load() < 4 && now - drawn < 0.15) { g_fpTerm = true; menuAt = now + 1.5; Log("FPB a terminal is being opened: first person stays"); } }  // FP66: its menu comes 2 s later
+        was = cut; if (menu) menuAt = now;
+        if (!cut || !g_fpLookOn || now - menuAt > 1.5) g_fpTerm = false;
+        else if (menu && !g_fpTerm && FpWanted() && now - rose < 5 && now - drawn < 0.15) { g_fpTerm = true; Log("FPB a terminal: first person stays"); }
+        if (!menu || !g_fpLookOn) g_fpMenu = false; else if (g_fpOn && now - drawn < 0.15) g_fpMenu = true;
+        // FP66: a page with a stage of its own (the garage) opens anew after the terminal's menu, Sam and his head are far away: the head is free there too.
+        const bool page = menu && !cut && !g_fpMenu && !g_fpTerm && !g_fpOn && FpWanted();
+        const bool look = menu && g_fpLookOn && (g_fpMenu || g_fpTerm || page) && now - drawn < 0.15;
+        if (look != g_heldLook) { g_heldLook = look; XrSetMenuCuff(g_fpCuff && !g_fpTerm && !page); XrHoldLook(look); static int says = 0; if (says++ < 200) Log("FPB menu: the head is %s", look ? "free, the world is drawn" : "held"); }
+    }
     if (want && !g_heldMenuOn) {
         const uint64_t s = g_lastDrawnSerial.load();
         const bool exact = XrHoldPose(true, s);
@@ -7833,7 +8032,10 @@ static void SetEffectViewTables(int mode) {
 }
 
 #include "fp_scan.inc"
+#include "fp_area.inc"
 #include "fp_grab.inc"
+#include "fp_mesh.inc"
+#include "fp_mag.inc"
 
 // Rebuilt stereo lab commands (kept out of Command's chain: MSVC caps nested else-ifs).
 static bool RbCommand(const std::string& c, double v, const char* arg) {
@@ -7858,6 +8060,8 @@ static bool RbCommand(const std::string& c, double v, const char* arg) {
     if (c == "objpeek") { CloseHandle(CreateThread(nullptr, 0, PeekThread, reinterpret_cast<LPVOID>(uintptr_t(v > 0 ? v : 20)), 0, nullptr)); return true; }
     if (c == "iaobj") { unsigned long long w = 0; sscanf(arg, "%llx", &w); g_wkObj = LONG64(w); Log("LAB iaobj %llx", w); return true; }
     if (c == "effviews") { SetEffectViewTables(int(v)); return true; }
+    if (c == "fplines") { g_fpRoute = g_fpRings = v ? 1 : 0; Log("LAB route line and circles drawn by %s", v ? "the mod" : "the game"); return true; }
+    if (c == "fxarea") { g_fxArea = v ? 1 : 0; Log("LAB effect area %ld (set again so far: left %ld, right %ld)", g_fxArea, c_fxArea[0], c_fxArea[1]); return true; }
     if (c == "rootlog") { RootProbeInstall(); InterlockedExchange(&g_rootLog, LONG(v)); Log("LAB rootlog: the next %d eye-sized draws are logged with their root parameters", int(v)); return true; }
     if (c == "btfix") { g_btFix = int(v); RootProbeInstall(); Log("LAB BT both eyes %d (view parameter %d)", int(g_btFix), int(g_btParam)); return true; }
     if (c == "btmode") { g_btMode = int(v); Log("LAB BT replay mode %d", int(g_btMode)); return true; }
@@ -7931,6 +8135,15 @@ static void Command(const std::string& line) {
     if (n < 1) return;
     v = atof(arg);
     const std::string c = name;
+    if (c == "btsharp") { g_btSharp = std::clamp(int(v), 0, 2); Log("LAB sharp BTs %d; so far BT draws %ld, without %ld, pictures %ld", int(g_btSharp), c_btMask, c_btMaskNo, c_btMaskUsed); return; }
+    if (c == "glassshow") { g_fpGlassForce = int(v); return; }
+    if (c == "glassup") { g_fpGlassUp = int(v); Log("LAB lenses %d mm over the joint", int(v)); return; }
+    if (c == "glassfwd") { g_fpGlassFwd = int(v); Log("LAB lenses %d mm ahead of the joint", int(v)); return; }
+    if (c == "glassgap") { g_fpGlassGap = int(v); return; }
+    if (c == "headmask") { g_fpHeadMask = int(v) & 255; Log("LAB the head is drawn with mask %d", g_fpHeadMask.load()); return; }
+    if (c == "flaglog") { g_fpFlagLog = v != 0; Log("LAB flag log %d", int(v)); return; }
+    if (c == "btjit") { g_btJit = float(v); Log("LAB BT jitter sign %.1f", g_btJit); return; }
+    if (c == "fpgo") { double q[3]; if (sscanf(arg, "%lf %lf %lf", q, q + 1, q + 2) == 3) { memcpy(g_fpGo, q, 24); g_fpGoAsk = true; Log("LAB Sam to %.1f %.1f %.1f", q[0], q[1], q[2]); } return; }
     // Own statement, not in the else-if chain below (that chain is at MSVC's nesting limit, C1061).
     if (c == "heldaspect") { XrSetHeldMenuAspect(int(v)); Log("LAB held game menu panel shape %d (0 = picture's own, 1 = 32:9 rule)", int(v)); Log("command: %s", line.c_str()); return; }
     if (c == "heldheight") { XrSetHeldMenuPanelHeight(std::clamp(int(v), 50, 600) / 100.0f); Log("LAB held game menu panel max height %d cm", int(v)); Log("command: %s", line.c_str()); return; }
@@ -8227,7 +8440,7 @@ static void StatLines(double dt) {
     MeshProbeReport();
     {   // build 280: BT fix hooks go in once the command list vtable is known ([Fix] BtViewParam set)
         static int btIni = -2;
-        if (btIni == -2) { btIni = IniInt(L"Fix", L"BtViewParam", -1); g_btFix = IniInt(L"Fix", L"BtBothEyes", 1); if (btIni >= 0) g_btParam = btIni; }
+        if (btIni == -2) { btIni = IniInt(L"Fix", L"BtViewParam", -1); g_btSharp = IniInt(L"Fix", L"BtSharp", 1) ? 1 : 0; g_btFix = IniInt(L"Fix", L"BtBothEyes", 1); if (btIni >= 0) g_btParam = btIni; }
         if (btIni >= 0 && !g_rootOn && g_clVt) RootProbeInstall();
         BtReport();
     }
@@ -8659,6 +8872,7 @@ static DWORD WINAPI StartThread(void*) {
     Hook(S_D3DFATAL, H_D3dFatal, &o_d3dFatal);
     BcInstall();
     SetEffectViewTables(std::clamp(IniInt(L"Fix", L"EffectViewTables", 7), 0, 15));  // before any save loads (F2)
+    FxAreaInstall();
     if (IniInt(L"Lab", L"ScanProbes", 0)) {  // build 269 probes, lab only (the parts-submit hook was under three crashes, see RE_NOTES)
         Hook(S_FWDSORT, H_FwdSort, &o_fwdSort);
         Hook(S_ITEMADD, H_ItemAdd, &o_itemAdd);
@@ -8769,7 +8983,7 @@ static DWORD WINAPI StartThread(void*) {
     FpLoad();
     FpLineInstall();
     FpScanInstall();
-    FpGrabInstall();
+    FpGrabInstall(); FpMagInstall();
     if (g_fpScan) FpScanApply();
     Hook(S_FPRIG, H_FpRig, &o_fpRig);
     Hook(S_FPCOVER, H_FpCover, &o_fpCover);

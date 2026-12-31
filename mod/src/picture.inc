@@ -6,8 +6,8 @@
 // out per eye from the same pose, size and image rectangle the quad would have had, so both ways match.
 // Included by xr.cpp after EnsureChain. Slots: 0 HUD, 1 menu, 2 flat screen (title, menus, loading).
 
-static const int kPanelSlots = 3, kPanelMax = 3;
-enum { kPanelHud = 0, kPanelMenu = 1, kPanelScreen = 2 };
+static const int kPanelSlots = 4, kPanelMax = 5;
+enum { kPanelHud = 0, kPanelMenu = 1, kPanelScreen = 2, kPanelWrist = 3 };
 struct PanelTex {
     ID3D12Resource* tex = nullptr;
     int w = 0, h = 0;
@@ -37,8 +37,8 @@ static const UINT kPicCbStride = (sizeof(PicCb) + 255) & ~255u;
 
 static const char kPicHlsl[] = R"(
 struct Panel { float4 a, b, c, d; };
-cbuffer C : register(b0) { float4 eyePos, eyeQ, tanLRUD, dims, misc; Panel panels[3]; };
-Texture2D tex[3] : register(t0);
+cbuffer C : register(b0) { float4 eyePos, eyeQ, tanLRUD, dims, misc; Panel panels[5]; };
+Texture2D tex[4] : register(t0);
 RWTexture2D<float4> outp : register(u0);
 SamplerState lin : register(s0);
 float3 rot(float4 q, float3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -64,9 +64,15 @@ void Main(uint3 id : SV_DispatchThreadID) {
             float2 uv = float2(h.x / p.c.x + 0.5, 0.5 - h.y / p.c.y);
             if (uv.x < 0 || uv.x > 1 || uv.y < 0 || uv.y > 1) continue;
             float2 tc = p.c.zw + uv * p.d.xy;
-            float4 c = slot == 0 ? tex[0].SampleLevel(lin, tc, 0) : slot == 1 ? tex[1].SampleLevel(lin, tc, 0) : tex[2].SampleLevel(lin, tc, 0);
+            float4 c = slot == 0 ? tex[0].SampleLevel(lin, tc, 0) : slot == 1 ? tex[1].SampleLevel(lin, tc, 0) : slot == 2 ? tex[2].SampleLevel(lin, tc, 0) : tex[3].SampleLevel(lin, tc, 0);
             if (p.d.z < 0.5) c.a = 1;
             if (p.d.w < 0.5) c.rgb *= c.a;  // straight alpha: premultiply for the blend below
+            if (slot == 3) {  // the wrist: a soft dark ground under the first part, so it reads against snow and the sleeve
+                float2 g = float2(uv.x / 0.591, uv.y);
+                float2 e = saturate(min(g, 1 - g) / 0.12);
+                float b = g.x < 1 ? 0.42 * e.x * e.y : 0;
+                c += float4(0, 0.015, 0.03, 1) * b * (1 - saturate(c.a));
+            }
             s += c;
         }
         s *= 0.25;

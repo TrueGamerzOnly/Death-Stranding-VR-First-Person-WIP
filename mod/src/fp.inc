@@ -4,6 +4,11 @@
 // cinematic swing does not reach the view; the right stick the game gets is corrected so that its camera comes along behind.
 // [FirstPerson] Mode: 1 this, 0 the 1.2 way (the game's own look-around camera).
 #include "fp_math.h"
+#include "fp_stock.h"
+#include "fp_body.h"
+#include "fp_odr.h"
+static int g_fpChestOn = 1, g_fpStrapOnly = 0;  // [FirstPerson] ChestFollows, StrapsOnly
+static fpbody::Size g_fpSize; static fpbody::Chest g_fpChest; static fpbody::Learn g_fpLearn; static bool g_fpSized = false;
 static uint8_t* RpGetSam();
 // Reads through the system call: a bad address gives false and never an exception. The game's own exception handler runs before
 // any __except and shows an error box (seen 2026-12-28), so __try is not enough here.
@@ -17,6 +22,9 @@ static int g_fpHeight = 165, g_fpUp = 10, g_fpFwd = 10, g_fpNear = 8, g_fpTurnDe
 static int g_fpSteer = 1;   // [FirstPerson] SteerGameCamera
 static int g_fpHide = 1;    // [FirstPerson] HideHead: 0 nothing, 1 the whole head, 2 the head but not hats and hood
 static int g_fpBob = 1;     // [FirstPerson] HeadMotion: how much of the head's own motion reaches the view, 0 little, 1 most, 2 all
+static int g_fpOdrView = 1, g_fpOdrDeg = 34;  // [FirstPerson] ScannerView: the working scanner comes to where the player sees it, ScannerDeg at most so far left of the look
+static float g_fpOdrAct = 0;  // how far the scanner works, 0 to 1 (FpOdrTick): the hood then slides back to 12 cm at least, for the sky where BTs float
+static int g_fpHoodBack = 7;  // [FirstPerson] HoodBack: cm that hat and hood sit further back (and half of it higher)
 static int g_fpHat = 1;     // [FirstPerson] HatFollows: hat and hood turn and lean with the player's own head
 static int g_fpNeckPct = 90;  // [FirstPerson] NeckFollows: how much of that the upper neck does (the raised hood hangs on it), the lower neck a bit over half of it
 static int g_fpInside = 1;    // [FirstPerson] HoodInside: 1 = the raised hood is drawn from the inside too (read at start)
@@ -28,6 +36,23 @@ static FpBody g_fpBody;
 static FpRide g_fpRideT;
 static FpTilt g_fpTilt;
 static int g_fpHandAim = 1;   // [FirstPerson] HandAim: 1 = shots go where the right VR controller points, when it is in use
+static int g_fpStock = 1;     // [FirstPerson] Stock: with both hands on a weapon both aim it
+static int g_fpGlasses = 1;   // [FirstPerson] Glasses: the pair Sam wears is drawn, its lenses in front of the player's eyes. 2: the frame only (some lenses mirror so much that one hardly sees through)
+static std::atomic<int> g_fpGlassUp{45}, g_fpGlassFwd{107}, g_fpGlassGap{28}, g_fpGlassForce{0};  // mm: the lenses from the head joint, and from the eyes; lab: a pair he does not wear
+static int g_fpLookOn = 1;    // [FirstPerson] MenuLook: menus over the live world, the head stays free
+static int g_fpCuff = 1;  // [FirstPerson] MenuFromWrist
+static std::atomic<bool> g_fpMenu{false};   // a menu opened in first person: the head stays free until it closes, also on the cargo page, which has a stage and a camera of its own
+static std::atomic<double> g_fpAskAt[3] = {-9.0, -9.0, -9.0};  // FP67: when a prompt was last shown for 0 Access (242) at anything, 1 Use Vehicle (kind 5, 243: a short X), 2 the elevator down to a private room (kind 177, 261)
+struct FpRoomThing { void* o = nullptr; double t = -9, p[3] = {}; int func = 0; };  // a prompt with a place that can be used now
+static FpRoomThing g_fpRoomThings[16]; static SRWLOCK g_fpRoomLock = SRWLOCK_INIT;
+static std::atomic<double> g_fpRoomSeen{-9};  // things to be used with a place were there: the private room, awake. The view stays in his head then
+static std::atomic<double> g_fpRoomBack{-9};  // the button back (220) is offered: a close-up of the table, the lockers: the game's own camera shows those
+static std::atomic<double> g_fpRoomAt{-9}; static std::atomic<int> g_fpRoomFunc{0};  // the thing in a private room the right hand is held out to, and its function
+static std::atomic<double> g_fpTermAt{-9};  // when the game last offered a terminal to be used
+static std::atomic<bool> g_fpTerm{false};   // a terminal: the game calls it a cutscene, but it is a menu Sam stands at (FP64)
+static std::atomic<bool> g_fpWorld{false};  // a menu asked the game to stop drawing the world and we did not let it
+static int g_fpSightOn = 1;   // [FirstPerson] Sight: guns with a sight get glass and a floating reticle: 1 the gun's own, 2 a red one, 0 all as the game has it
+static int g_fpCockOn = 1;    // [FirstPerson] Cock: an empty gun is cocked by hand after loading
 static int g_fpHandBeam = 1;  // [FirstPerson] HandBeam: a thin line from that hand while aiming
 static int g_fpTiltMode = 2;  // [FirstPerson] VehicleTilt: 0 level, 1 up and down, 2 leaning too
 static float g_fpWasVeh[9]; static bool g_fpHadVeh = false;
@@ -48,6 +73,10 @@ static double g_fpEye[3] = {};
 static float g_fpAx[9] = {};           // right, forward, up of the level view
 static int g_fpArms = 1;                          // [FirstPerson] Arms
 static int g_fpGrab = 1;                          // [FirstPerson] GrabByHand: each hand takes the package it is at or points at; over the shoulder = on his back
+static int g_fpDs2 = 0;  // [FirstPerson] Ds2Controls: 1 the controls of the Death Stranding 2 VR mod, 0 our own from FP39
+static int g_fpMoves = 1;  // [FirstPerson] HandMoves: that mod's hand moves on top of our own buttons
+static int g_fpSnap = 0;   // [FirstPerson] SnapTurn: degrees per push of the right stick, 0 turns smoothly
+static int g_fpWrist = 1, g_fpWristCm = 11, g_fpWristBack = 13, g_fpWristOff = 6;  // [FirstPerson] WristHud, WristHudCm (width), WristHudBackCm (from the grip to the elbow), WristHudOffCm (off the arm)
 static int g_fpRack = 1;                          // [FirstPerson] ToolRack: a grip closed behind the lower back takes the last tool or weapon, held = the wheel
 static FpTorso g_fpTorso;
 static std::atomic<double> g_fpTapAt[2]{};        // a short buzz in that hand
@@ -63,42 +92,66 @@ static std::atomic<ULONGLONG> g_fpPadAt{0}, g_fpViewAt{0};
 static std::atomic<uint32_t> c_fpPad{0};
 
 static void FpLoad() {
+    // FP75: a settings file from the first release (FP38: it has HideHead, not yet HandMoves) keeps values that were right then: lines and circles by the mod
+    // (since FP52 the game's own are right in both eyes) and nothing drawn nearer than 8 cm (took the edges off the hood). Once: HandMoves is there afterwards.
+    if (IniInt(L"FirstPerson", L"HideHead", -1) >= 0 && IniInt(L"FirstPerson", L"HandMoves", -1) < 0) {
+        for (const wchar_t* k : {L"RouteLineByMod", L"GunLineByMod", L"CirclesByMod", L"LaserByMod"}) IniPut(L"FirstPerson", k, 0);
+        IniPut(L"FirstPerson", L"HideNear", 2); IniPut(L"FirstPerson", L"HandMoves", 1);
+        Log("FPB settings of an older version: lines and circles are the game's own now, near things are drawn");
+    }
     g_fpMode = IniInt(L"FirstPerson", L"Mode", 1) ? 1 : 0;
     g_fpHeight = std::clamp(IniInt(L"FirstPerson", L"EyeHeight", 165), 100, 220);
-    g_fpFwd = std::clamp(IniInt(L"FirstPerson", L"EyeForward", 10), -20, 60);
-    g_fpNear = std::clamp(IniInt(L"FirstPerson", L"HideNear", 8), 2, 60);
+    g_fpFwd = std::clamp(IniInt(L"FirstPerson", L"EyeForward", 0), -20, 60);
+    g_fpNear = std::clamp(IniInt(L"FirstPerson", L"HideNear", 2), 2, 60);
     g_fpTurnDeg = std::clamp(IniInt(L"FirstPerson", L"TurnSpeed", 120), 30, 300);
-    g_fpUp = std::clamp(IniInt(L"FirstPerson", L"EyeUp", 10), -20, 40);
-    g_fpHide = std::clamp(IniInt(L"FirstPerson", L"HideHead", 1), 0, 2);
-    g_fpBob = std::clamp(IniInt(L"FirstPerson", L"HeadMotion", 1), 0, 2);
+    g_fpUp = std::clamp(IniInt(L"FirstPerson", L"EyeUp", 8), -20, 40);
+    g_fpHide = std::clamp(IniInt(L"FirstPerson", L"HideHead", 2), 0, 2);
+    g_fpBob = std::clamp(IniInt(L"FirstPerson", L"HeadMotion", 2), 0, 2);
     g_fpBodyTurn = IniInt(L"FirstPerson", L"BodyFollows", 1) ? 1 : 0;
     g_fpVehicles = IniInt(L"FirstPerson", L"Vehicles", 1) ? 1 : 0;
     g_fpTiltMode = std::clamp(IniInt(L"FirstPerson", L"VehicleTilt", 2), 0, 2);
     g_fpHandAim = IniInt(L"FirstPerson", L"HandAim", 1) ? 1 : 0;
     g_fpHandBeam = IniInt(L"FirstPerson", L"HandBeam", 1) ? 1 : 0;
+    g_fpStock = IniInt(L"FirstPerson", L"Stock", 1) ? 1 : 0;
+    g_fpCockOn = IniInt(L"FirstPerson", L"Cock", 1) ? 1 : 0; g_fpSightOn = std::clamp(IniInt(L"FirstPerson", L"Sight", 1), 0, 2); g_fpLookOn = IniInt(L"FirstPerson", L"MenuLook", 1) ? 1 : 0; g_fpGlasses = std::clamp(IniInt(L"FirstPerson", L"Glasses", 1), 0, 2); g_fpCuff = IniInt(L"FirstPerson", L"MenuFromWrist", 1) ? 1 : 0;
     g_fpBeamPct = std::clamp(IniInt(L"FirstPerson", L"LaserStrength", 45), 5, 100);
     g_fpArms = IniInt(L"FirstPerson", L"Arms", 1) ? 1 : 0;
     g_fpGrab = IniInt(L"FirstPerson", L"GrabByHand", 1) ? 1 : 0;
     g_fpRack = IniInt(L"FirstPerson", L"ToolRack", 1) ? 1 : 0;
+    g_fpWrist = IniInt(L"FirstPerson", L"WristHud", 1) ? 1 : 0;
+    g_fpDs2 = IniInt(L"FirstPerson", L"Ds2Controls", 0) ? 1 : 0;
+    XrSetDs2(g_fpDs2 != 0);
+    g_fpMoves = IniInt(L"FirstPerson", L"HandMoves", 1) ? 1 : 0;
+    XrSetMoves(g_fpMoves != 0);
+    g_fpSnap = std::clamp(IniInt(L"FirstPerson", L"SnapTurn", 0), 0, 90);
+    g_fpWristCm = std::clamp(IniInt(L"FirstPerson", L"WristHudCm", 11), 5, 30);
+    g_fpWristBack = std::clamp(IniInt(L"FirstPerson", L"WristHudBackCm", 13), -10, 35);
+    g_fpWristOff = std::clamp(IniInt(L"FirstPerson", L"WristHudOffCm", 6), 0, 25);
     g_fpHandBack = std::clamp(IniInt(L"FirstPerson", L"HandBackCm", 9), -5, 25);
     g_fpHandOut = std::clamp(IniInt(L"FirstPerson", L"HandOutCm", 2), -10, 10);
     g_fpSteer = IniInt(L"FirstPerson", L"SteerGameCamera", 1) ? 1 : 0;
     g_fpHat = IniInt(L"FirstPerson", L"HatFollows", 1) ? 1 : 0;
     g_fpWave = std::clamp(IniInt(L"FirstPerson", L"ScanOutline", 0), 0, 2);
-    g_fpRoute = IniInt(L"FirstPerson", L"RouteLineByMod", 1) ? 1 : 0;
-    g_fpGun = IniInt(L"FirstPerson", L"GunLineByMod", 1) ? 1 : 0;
-    g_fpRings = IniInt(L"FirstPerson", L"CirclesByMod", 1) ? 1 : 0;
-    g_fpBeam = IniInt(L"FirstPerson", L"LaserByMod", 1) ? 1 : 0;
+    g_fpRoute = IniInt(L"FirstPerson", L"RouteLineByMod", 0) ? 1 : 0;
+    g_fpGun = IniInt(L"FirstPerson", L"GunLineByMod", 0) ? 1 : 0;
+    g_fpRings = IniInt(L"FirstPerson", L"CirclesByMod", 0) ? 1 : 0;
+    g_fpBeam = IniInt(L"FirstPerson", L"LaserByMod", 0) ? 1 : 0;
     g_fpScan = std::clamp(IniInt(L"FirstPerson", L"ScanMarks", 0), 0, 3);
     g_fpInside = IniInt(L"FirstPerson", L"HoodInside", 1) ? 1 : 0;
     g_fpWith = IniInt(L"FirstPerson", L"BodyWithYou", 1) ? 1 : 0;
     g_fpSwingOn = IniInt(L"FirstPerson", L"ViewComesRound", 1) ? 1 : 0;
+    g_fpOdrView = IniInt(L"FirstPerson", L"ScannerView", 1) ? 1 : 0; g_fpOdrDeg = std::clamp(IniInt(L"FirstPerson", L"ScannerDeg", 34), 0, 90); g_fpHoodBack = std::clamp(IniInt(L"FirstPerson", L"HoodBack", 7), 0, 15);
+    g_fpChestOn = IniInt(L"FirstPerson", L"ChestFollows", 1) ? 1 : 0; g_fpStrapOnly = IniInt(L"FirstPerson", L"StrapsOnly", 0) ? 1 : 0; XrSetStrapOnly(g_fpStrapOnly != 0);
+    if (const int sp = IniInt(L"FirstPerson", L"ArmSpanMm", 0); sp > 1000 && sp < 2400) { g_fpSized = true; g_fpSize.span = sp / 1000.0f; g_fpSize.drop = std::clamp(IniInt(L"FirstPerson", L"ShoulderDropMm", 250), 20, 500) / 1000.0f; g_fpSize.back = std::clamp(IniInt(L"FirstPerson", L"ShoulderBackMm", 80), 0, 200) / 1000.0f; }
     g_fpBuzz = std::clamp(IniInt(L"FirstPerson", L"Vibration", 100), 0, 200);
     g_fpNeckPct = std::clamp(IniInt(L"FirstPerson", L"NeckFollows", 90), 0, 100);
-    Log("FPB first person test 38: mode %d, eyes %d cm over the head joint (fixed height %d cm without it), head hidden %d, head motion %d, forward %d cm, hidden nearer than %d cm, turn %d deg/s, steer game camera %d", g_fpMode, g_fpUp, g_fpHeight, g_fpHide, g_fpBob, g_fpFwd, g_fpNear, g_fpTurnDeg, g_fpSteer);
+    Log("FPB first person test 51: mode %d, eyes %d cm over the head joint (fixed height %d cm without it), head hidden %d, head motion %d, forward %d cm, hidden nearer than %d cm, turn %d deg/s, steer game camera %d", g_fpMode, g_fpUp, g_fpHeight, g_fpHide, g_fpBob, g_fpFwd, g_fpNear, g_fpTurnDeg, g_fpSteer);
 }
 static void FpSave() {
     IniPut(L"FirstPerson", L"EyeUp", g_fpUp);
+    IniPut(L"FirstPerson", L"ScannerView", g_fpOdrView); IniPut(L"FirstPerson", L"HoodBack", g_fpHoodBack);
+    IniPut(L"FirstPerson", L"ChestFollows", g_fpChestOn); IniPut(L"FirstPerson", L"StrapsOnly", g_fpStrapOnly);
+    if (g_fpSized) { IniPut(L"FirstPerson", L"ArmSpanMm", int(g_fpSize.span * 1000 + 0.5f)); IniPut(L"FirstPerson", L"ShoulderDropMm", int(g_fpSize.drop * 1000 + 0.5f)); IniPut(L"FirstPerson", L"ShoulderBackMm", int(g_fpSize.back * 1000 + 0.5f)); }
     IniPut(L"FirstPerson", L"HideHead", g_fpHide);
     IniPut(L"FirstPerson", L"HeadMotion", g_fpBob);
     IniPut(L"FirstPerson", L"BodyFollows", g_fpBodyTurn);
@@ -107,7 +160,14 @@ static void FpSave() {
     IniPut(L"FirstPerson", L"Arms", g_fpArms);
     IniPut(L"FirstPerson", L"GrabByHand", g_fpGrab);
     IniPut(L"FirstPerson", L"ToolRack", g_fpRack);
+    IniPut(L"FirstPerson", L"WristHud", g_fpWrist);
+    IniPut(L"FirstPerson", L"Ds2Controls", g_fpDs2);
+    IniPut(L"FirstPerson", L"HandMoves", g_fpMoves);
+    IniPut(L"FirstPerson", L"SnapTurn", g_fpSnap);
+    IniPut(L"FirstPerson", L"WristHudCm", g_fpWristCm);
     IniPut(L"FirstPerson", L"HandBeam", g_fpHandBeam);
+    IniPut(L"FirstPerson", L"Stock", g_fpStock);
+    IniPut(L"FirstPerson", L"Cock", g_fpCockOn); IniPut(L"FirstPerson", L"Sight", g_fpSightOn); IniPut(L"FirstPerson", L"MenuLook", g_fpLookOn); IniPut(L"FirstPerson", L"Glasses", g_fpGlasses);
     IniPut(L"FirstPerson", L"VehicleTilt", g_fpTiltMode);
     IniPut(L"FirstPerson", L"EyeForward", g_fpFwd);
     IniPut(L"FirstPerson", L"HideNear", g_fpNear);
@@ -121,35 +181,95 @@ static void FpSave() {
 }
 static bool FpWanted() { return g_fpMode == 1 && g_set.view == 1; }
 
+static std::atomic<bool> g_fpTruck{false};  // he sits in a truck
 static std::atomic<bool> g_fpHang{false};  // Sam hangs on a zipline
 static std::atomic<bool> g_fpAttached{false};  // on anything that is no bike or truck: ziplines, a floating carrier, ...
 static FpTwist g_fpTwist;
 static FpSwing g_fpSwing;
 static std::atomic<float> g_fpPadDir{0};  // where the player pushes the left stick, 0 ahead
 static std::atomic<float> g_fpTip{0}; static std::atomic<double> g_fpTipAt{0};  // how far Sam tips over to his right, radians
+// What Sam does, in the game's own words: his controller's action number and the flags of his parameters (tools/enums_big.py, flagcheck.py).
+static std::atomic<int> g_fpAction{-1};
+static std::atomic<float> g_fpPadSam{0};  // Sam's front from the game camera, as g_fpPadOffset
+static std::atomic<bool> g_fpFlagLog{false};
+static void FpStateTick(uint8_t* sam) {
+    static const char* const kAct[28] = {"None", "Basic", "LowerHack", "Dodge", "Pickup", "CareForBB", "TakeABreak", "Interactive", "Climb", "RopeMove", "Natural", "Jump", "RideVehicle", "Zipline", "14", "15", "FastAttack", "Fall", "StepOn", "Elude", "Damage", "InGameGesture", "Ghost", "HiggsPhase", "Death", "Sequence", "PrivateRoom", "HeartmanRoom"};
+    static const struct { int n; const char* s; } kFlag[] = {{78, "ATTACK_MODE"}, {79, "AIM_MODE"}, {84, "RELOAD_READY"}, {85, "RELOAD_MODE"}, {98, "GUARD_MODE"}, {107, "TRY_GUARD_MODE"}, {111, "GUARD_LEFT_ICON"}, {112, "GUARD_RIGHT_ICON"}, {146, "CAN_CATCH_BAGGAGE"}, {152, "COLLECTIBLE_RIGHT"}, {153, "COLLECTIBLE_LEFT"}, {154, "PACKAGE_OFFER_RIGHT"}, {155, "PACKAGE_OFFER_LEFT"}, {174, "SWING_RIGHT"}, {175, "SWING_LEFT"}, {207, "SLIPPING"}, {209, "UNSTABLE_BALANCE"}, {218, "USING_ROPE"}, {187, "BB_HOLD"}, {48, "TOUCH_WALL"}, {60, "VIEW_CLIFF_EDGE"}, {70, "HUNTER_DRAG_TO_BACK"}, {182, "HUNTER_SWINGING_L"}, {183, "HUNTER_SWINGING_R"}, {184, "HUNTER_SWINGING_ATTACKING"}, {213, "DRAGED_BY_GAZER"}, {214, "DRAGGED_BY_GAZER_CAMERA"}};
+    int act = -1; uint32_t f[9] = {}; uint8_t *me = nullptr, *par = nullptr; double z = 0;
+    if (!sam || !FpRead(&me, sam + 0x330, 8) || !me || !FpRead(&act, me - 0x20 + 0x54b8, 4) || act < 0 || act > 27) act = -1;
+    bool ok = sam && FpRead(&par, sam + 0x54c0, 8) && par && FpRead(f, par + 0x5b0, 36);
+    const bool have = ok;
+    if (sam) FpRead(&z, sam + 0xd8, 8);
+    g_fpAction = act;
+    XrSetSam(act, ok ? f : nullptr, z);
+    if (!sam) return;
+    if (g_fpFlagLog && ok) {  // lab: flaglog 1: every flag that changes
+        static uint32_t had[9] = {}; static bool begun = false;
+        for (int k = 0; begun && k < 262; ++k) if ((f[k / 32] ^ had[k / 32]) >> (k % 32) & 1) Log("FLAG %d %s, action %d", k, f[k / 32] >> (k % 32) & 1 ? "on" : "off", act);
+        memcpy(had, f, 36); begun = true;
+    }
+    static int was = -2, says = 0, first = 0; static bool okWas = false; static uint32_t old[9] = {};
+    if (first < 6 && (!first || ok != okWas)) { ++first; okWas = ok; Log("FPB Sam's own state: action %d, flags %s: %08x %08x %08x %08x %08x %08x %08x %08x %08x", act, ok ? "good" : have ? "NOT what we think, not used" : "not readable", f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]); }
+    if (act != was) { if (says++ < 700) Log("FPB Sam does: %s (%d), height %.2f", act < 0 ? "?" : kAct[act], act, z); was = act; }
+    if (ok) { for (const auto& k : kFlag) { const uint32_t bit = 1u << (k.n % 32); if ((f[k.n / 32] ^ old[k.n / 32]) & bit && says++ < 700) Log("FPB   %s %s", k.s, f[k.n / 32] & bit ? "on" : "off"); } memcpy(old, f, 36); }
+}
+static void FpAmmoTick(uint8_t* sam);  // fp_hands.inc
+static std::atomic<uint8_t*> g_fpCtrl{nullptr};  // Sam's controller, for H_FpRaw
+static std::atomic<double> g_fpReloadAsk{-1};    // the player asked for a reload, by button or by hand
+// The game's own button functions (kDSFunction...): the controller has the ones held down at +0x240, one bit each (exe+0x26a0560 asks there). Told once per
+// button and function, so the log says what every button really does; the reload button is taken from it.
+static void FpKeysTick(uint8_t* sam) {
+    static const char* const kName[] = {"Decide", "Cancel", "CommonDecide", "CommonCancel", "SkipMessage", "MainMenu", "SystemMenu", "ChangeAmmoType", "Sensor", "Shout", "RideAndGetOff", "Marker", "MarkerPrev", "MarkerNext", "ADS", "Fire", "LeftSideAction", "RightSideAction", "LeftGrab", "RightGrab", "LeftBrace", "RightBrace", "Reload", "Melee", "Pickup", "Access", "Action", "BreathStop", "ActionSensor", "SwitchOdradekLight", "InventoryMenu", "BuildAngleUp", "BuildAngleDown", "SwitchCamera", "ZoomIn", "FirstPersonView", "RaceFront", "RaceBack", "RaceLeft", "RaceRight", "MoveForward", "MoveBack", "MoveLeft", "MoveRight", "ChangeStance", "Jump", "Sprint", "Walk"};  // from 217
+    static uint32_t old[11] = {}; static uint16_t padOld = 0, fresh = 0; static double freshAt = 0; static uint32_t seen[352] = {}; static int says = 0;
+    uint8_t* me = nullptr; uint32_t f[11] = {};
+    if (!sam || !FpRead(&me, sam + 0x330, 8) || !me || !FpRead(f, me - 0x20 + 0x240, sizeof f)) { g_fpCtrl = nullptr; return; }
+    g_fpCtrl = me - 0x20;
+    const double now = Now(); VrPad v; const uint16_t pad = XrPad(&v) ? v.buttons : uint16_t(0);
+    if (pad & ~padOld) { fresh = pad & ~padOld; freshAt = now; }
+    padOld = pad;
+    const bool one = fresh && !(fresh & (fresh - 1)) && now - freshAt < 0.10;  // one button went down just now
+    int learned = 0;
+    for (int k = 200; k < 352; ++k) {
+        const uint32_t bit = 1u << (k % 32); if (!(f[k / 32] & bit) || old[k / 32] & bit) continue;
+        if (k == 239 && one && (fresh & 0xF300)) learned = fresh;
+        const uint32_t key = uint32_t(pad) | 0x10000u | (v.lt > 0.25f ? 0x20000u : 0) | (v.rt > 0.25f ? 0x40000u : 0);
+        if (seen[k] == key || says >= 400) continue;
+        seen[k] = key; ++says; Log("FPB the game sees: %s (%d) with buttons %04x%s%s%s", k >= 217 && k < 265 ? kName[k - 217] : k == 281 ? "WeaponSelector" : k == 282 ? "MagazineSelector" : k == 283 ? "EquipmentSelector" : k == 284 ? "ItemSelector" : k == 287 ? "SelectItemUseOrEquip" : k == 304 ? "CareBB" : "function", k, pad, v.lt > 0.25f ? " L2" : "", v.rt > 0.25f ? " R2" : "", now - freshAt < 0.10 ? "" : " (not just pressed)");
+    }
+    memcpy(old, f, sizeof f);
+    if (learned) { static int was = 0; if (was != learned) { was = learned; Log("FPB the reload button is %04x, says the game", learned); } }
+}
+static double g_fpGo[3]; static std::atomic<bool> g_fpGoAsk{false};  // lab: fpgo x y z
 // Game thread, once per frame: who Sam is.
 static void FpGameTick() {
     FpLineHold(!g_heldMenuOn && !(g_pCap60 && *g_pCap60));
-    if (!FpWanted()) { g_fpSam = nullptr; FpGrabTick(nullptr); return; }
+    if (!FpWanted()) { g_fpSam = nullptr; FpStateTick(nullptr); FpGrabTick(nullptr); return; }
     uint8_t* sam = RpGetSam(), *rep = nullptr, *par = nullptr;
     if (sam && !(FpRead(&rep, sam + 0x60, 8) && FpRead(&par, sam + 0x70, 8))) sam = rep = par = nullptr;
     uint8_t* kind = nullptr;  // DSVehicleMotorbike, DSVehicleTruck
     const bool vehicle = par && FpRead(&kind, par, 8) && (kind == g_base + 0x3e25db8 || kind == g_base + 0x3e26790);
     static uint8_t* told = nullptr; static int tells = 0;
     if (par != told) { told = par; if (par && tells++ < 40) Log("FPB Sam is on %s (type exe+%llx)", !vehicle ? "something else" : kind == g_base + 0x3e25db8 ? "a bike" : "a truck", (unsigned long long)(kind - g_base)); }
-    g_fpVehicle = vehicle ? par : nullptr;
+    g_fpVehicle = vehicle ? par : nullptr; g_fpTruck = vehicle && kind == g_base + 0x3e26790;
     g_fpHang = par && !vehicle && kind == g_base + 0x3d04050;  // plain Entity: ziplines
     g_fpParent = par != nullptr; g_fpAttached = par && !vehicle;
     g_fpRep = rep;
     g_fpSam = sam;
+    FpStateTick(sam); FpAmmoTick(sam); FpKeysTick(sam);
     FpGrabTick(vehicle ? nullptr : sam);
     // The game's own Entity_ExportedSetWorldTransform (exe+0x2361ea0, for its scripts): same place, turned about the vertical.
     const float by = g_fpTurnBy.exchange(0.0f);
-    if (by == 0 || !sam || par || !g_sigs[S_FPSETXF].at) return;
+    const bool go = g_fpGoAsk.exchange(false);
+    if ((by == 0 && !go) || !sam || par || !g_sigs[S_FPSETXF].at) return;
     struct alignas(32) { double p[3]; float a[9]; float pad[7]; } w{};
     if (!FpRead(&w, sam + 0xc8, 60)) return;
     const float c = std::cos(by), s = std::sin(by);
     for (int k = 0; k < 9; k += 3) { const float x = w.a[k], y = w.a[k + 1]; w.a[k] = c * x - s * y; w.a[k + 1] = s * x + c * y; }
+    if (go) {  // lab only: the game's DSPlayerSystem PopWorldTransform (exe+0x26e9940), which also tells his body that he was moved
+        uint8_t* sys = nullptr; memcpy(w.p, g_fpGo, 24); static const uint8_t is[4] = {0x48, 0x83, 0xEC, 0x78};
+        if (FpRead(&sys, g_base + 0x7be7980, 8) && sys && !memcmp(g_base + 0x26e9940, is, 4)) { memcpy(sys + 0x202c0, &w, 60); sys[0x206d0] |= 1; reinterpret_cast<void(__fastcall*)()>(g_base + 0x26e9940)(); }
+        return;
+    }
     reinterpret_cast<void(__fastcall*)(uint8_t*, const void*)>(g_sigs[S_FPSETXF].at)(sam, &w);
 }
 static bool FpSamPos(double p[3], bool* shown) {
@@ -184,14 +304,48 @@ static int g_fpHips = -1;
 static int g_fpSpine[5] = {-1, -1, -1, -1, -1};  // hips and the four spine joints
 static const float kFpShare[5] = {0.0f, 0.35f, 0.70f, 0.95f, 1.0f};  // how much of the twist each has
 static std::vector<char> g_fpSeg;  // per bone: which of the five it goes with; empty: names not found, no twist
+// Where the right hand points; with the left hand on the weapon too, steadied: small shakes are eased over a tenth of a second, a real turn is followed at once (FP61: it trailed by 9 degrees at 90 a second).
+static bool FpAimHand(XrEyePose* out) {
+    static float q[4] = {}; static double at = 0; static bool on = false;
+    if (XrLook() || !XrHand(1, out, false, true)) { on = false; return false; }
+    const double now = Now();
+    {   // FP73: while the hand pushes a ladder down, the aim from just before the push
+        static struct { double t; XrEyePose p; } was[32] = {}; static int n = 0; static bool held = false; static XrEyePose keep{};
+        if (!XrStill()) { held = false; if (now - was[(n + 31) & 31].t > 0.008) { was[n] = {now, *out}; n = (n + 1) & 31; } }
+        else { if (!held) { held = true; keep = *out; double best = 1; for (const auto& e : was) { const double d = std::fabs(now - e.t - 0.08); if (e.t > 0 && d < best && d < 0.15) { best = d; keep = e.p; } } } out->qx = keep.qx; out->qy = keep.qy; out->qz = keep.qz; out->qw = keep.qw; on = false; return true; }
+    }
+    static fpstock::Stock stock; static double sAt = 0; const bool both = XrSteady(); const float sdt = float(std::clamp(now - sAt, 0.0, 0.05)); sAt = now;
+    if (!both || !g_fpStock) { on = false; stock.on = false; if (!both) return true; }
+    XrEyePose rg{}, lg{};
+    if (g_fpStock && XrHand(1, &rg, true, true) && XrHand(0, &lg, true, true)) {  // FP62: the barrel goes with both hands
+        float a[4] = {out->qx, out->qy, out->qz, out->qw}; const float R[3] = {rg.px, rg.py, rg.pz}, L[3] = {lg.px, lg.py, lg.pz}; float S[3]; const bool body = g_poseValid && g_fpTorso.have;
+        if (body) { const float c = std::cos(g_fpTorso.yaw), sn = std::sin(g_fpTorso.yaw), side = 0.15f, back = 0.06f;  // the right shoulder: from the middle of the eyes to the side, down and back
+            S[0] = (g_pose[0].px + g_pose[1].px) * 0.5f + c * side - sn * back; S[1] = (g_pose[0].py + g_pose[1].py) * 0.5f - 0.19f; S[2] = (g_pose[0].pz + g_pose[1].pz) * 0.5f + sn * side + c * back; }
+        const bool first = !stock.on, was = stock.near_; stock.Step(true, a, R, L, body ? S : nullptr, sdt);
+        static int says = 0; if ((first || was != stock.near_) && says++ < 200) Log("FPB both hands on the weapon: %.0f cm apart along it, the line counts %.0f%%, %s", -stock.line[2] * 100, stock.two * 100, stock.near_ ? "at the shoulder" : "free");
+        out->qx = a[0]; out->qy = a[1]; out->qz = a[2]; out->qw = a[3];
+    }
+    float n[4] = {out->qx, out->qy, out->qz, out->qw};
+    if (!on || now - at > 0.2) { memcpy(q, n, 16); on = true; at = now; }
+    else if (now > at) {
+        const float dot = q[0] * n[0] + q[1] * n[1] + q[2] * n[2] + q[3] * n[3], s = dot < 0 ? -1.0f : 1.0f; float l = 0;
+        const float off = 2 * std::acos(std::min(std::fabs(dot), 1.0f)) * 57.2958f, ease = std::clamp(1.0f - (off - 0.4f) / 1.1f, 0.0f, 1.0f);  // all of it up to 0.4 degrees, none from 1.5
+        const float k = std::max(1.0f - std::exp(-float(now - at) / 0.10f), 1.0f - ease);
+        for (int i = 0; i < 4; ++i) { q[i] += (n[i] * s - q[i]) * k; l += q[i] * q[i]; }
+        for (float& v : q) v /= std::sqrt(l);
+        at = now;
+    }
+    out->qx = q[0]; out->qy = q[1]; out->qz = q[2]; out->qw = q[3];
+    return true;
+}
 static FpHeadNow FpHeadGet() { AcquireSRWLockShared(&g_fpHeadLock); const FpHeadNow h = g_fpHead; ReleaseSRWLockShared(&g_fpHeadLock); return h; }
 
 // ---- the player's own head on Sam (FP12). FpViewTick says where it is; FpSkin puts Sam's finished head bones there, which the hood takes
 // over (the cover models copy the bones they hang on from these matrices, exe+0x22c5140), and FpModel moves the hats, which the game
 // places by itself from its own copy of the pose (exe+0x23a6780). What the view follows stays Sam's own, unturned head.
 // The head bone's rows are left, up, forward (recorded skeleton, all four poses).
-struct FpHeadWant { float off[3], f[3], u[3]; double t; };          // the head joint from Sam's place, forward and up; world
-struct FpHeadMove { float d[9], from[3], to[3]; float deg; double t; };  // world: directions v -> v * d, the joint from -> to (off Sam's place)
+struct FpHeadWant { float off[3], f[3], u[3]; double t; float eye[3]; };          // the head joint from Sam's place, forward and up; world
+struct FpHeadMove { float d[9], from[3], to[3]; float deg; double t; float eye[3], f[3], u[3]; };  // world: directions v -> v * d, the joint from -> to (off Sam's place)
 static FpHeadWant g_fpWant{};    // both under g_fpHeadLock
 static FpHeadMove g_fpMove{};
 static std::atomic<uint32_t> c_fpHats{0}, c_fpHoods{0};
@@ -217,7 +371,7 @@ static void FpPutHead(uint8_t* mats, const float* h, const float* rot, const flo
     if (!std::isfinite(gap) || gap > 1.0f) return;  // not together at all: a change of place
     if (gap > 0.30f) for (int k = 0; k < 3; ++k) m.to[k] = m.from[k] + (m.to[k] - m.from[k]) * 0.30f / gap;
     m.deg = std::acos(std::clamp((m.d[0] + m.d[4] + m.d[8] - 1.0f) * 0.5f, -1.0f, 1.0f)) * 57.2958f;
-    m.t = Now();
+    m.t = Now(); memcpy(m.eye, w.eye, 12); memcpy(m.f, w.f, 12); memcpy(m.u, w.u, 12);
     float back[9], dm[9], a[3], b[3];   // the same turn in the model's space
     FpMul3(rot, m.d, back);
     for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) dm[r * 3 + c] = back[r * 3] * rot[c * 3] + back[r * 3 + 1] * rot[c * 3 + 1] + back[r * 3 + 2] * rot[c * 3 + 2];
@@ -316,7 +470,7 @@ static void FpRepPut(uint8_t* mr, FpHat* h, const FpPlace& from, const FpPlace& 
     for (int c = 0; c < 3; ++c) o.p[c] = to.p[c] + v[0] * d[c] + v[1] * d[3 + c] + v[2] * d[6 + c];
     memcpy(rep + 0xa0, &o, 60); h->repMine = o;
 }
-static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat) {
+static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat, int glass = 0) {
     FpHeadMove m;
     if (hat && FpMoveGet(m)) {
         const bool fresh = !h;
@@ -324,6 +478,10 @@ static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat) {
         const FpPlace g = FpHatPlace(mr, h);
         FpPlace to; FpMul3(g.a, m.d, to.a);
         for (int k = 0; k < 3; ++k) to.p[k] = g.p[k] + m.to[k] - m.from[k];
+        if (glass) {  // by the eyes, not by the joint: how far the eyes are from it is a setting
+            const float up = g_fpGlassUp / 1000.0f, on = (g_fpGlassGap + (glass == 3 ? 14 : 0) - g_fpGlassFwd) / 1000.0f;  // the Ludens frame bends back past the eyes, where nothing is drawn nearer than HideNear
+            for (int k = 0; k < 3; ++k) to.p[k] = g.p[k] - m.from[k] + m.eye[k] + m.f[k] * on - m.u[k] * up;
+        }
         FpHatPut(mr, to); FpRepPut(mr, h, g, to); h->mine = to; ++c_fpHats;
         static std::atomic<int> says{0};
         if (fresh && says++ < 40) Log("FPB hat %p now goes with your head: turned %.0f degrees", mr, m.deg);
@@ -387,7 +545,11 @@ using FpWakeFn = void(__fastcall*)(uint8_t* obj);
 // the meshes starts with (FP3's log: 6 of the 8 models on the head stayed drawn), this changes what is there.
 using FpPartFn = void(__fastcall*)(uint8_t* part, bool on);
 static FpPartFn g_fpPart = nullptr;
-struct FpHidden { double asked = 0; int n = 0; struct { uint8_t* part; uint8_t val; } was[96]; };  // what each part had before
+// FP71: the value is a mask that goes into every drawn mesh (exe+0x1d914d0 writes it at each instance's +0x50), one bit per kind of view: with only the
+// shadows' bit left the head is not in the picture and still throws its shadow. 0: nothing at all.
+// Measured 12-30: 1 = left eye, 2 = right eye, 4 = the sun's shadow. So 252 = everything but the two eyes.
+static std::atomic<int> g_fpHeadMask{252};  // lab: headmask
+struct FpHidden { int to = 0; double asked = 0; int n = 0; struct { uint8_t* part; uint8_t val; } was[96]; };  // what each part had before
 static FpVisFn g_fpVis = nullptr; static FpNotifyFn g_fpNotify = nullptr; static FpWakeFn g_fpWake = nullptr;
 static bool FpHideReady() {
     static int st = 0;
@@ -400,7 +562,8 @@ static bool FpHideReady() {
     return st > 0;
 }
 // Hides the parts of a model that `which` picks; asks again when one is still being drawn after a while. Only from the model's own update.
-template <class W> static int FpHideParts(uint8_t* mr, uint8_t* rep, FpHidden& h, W which) {
+template <class W> static int FpHideParts(uint8_t* mr, uint8_t* rep, FpHidden& h, W which, uint8_t to = 0) {
+    h.to = to;
     int n = 0, hid = 0; uint8_t** list = nullptr, *ptr[256];
     if (!FpHideReady() || !FpRead(&n, mr + 0x60, 4) || !FpRead(&list, mr + 0x68, 8) || n <= 0 || n > 256 || !FpRead(ptr, list, size_t(n) * 8)) return 0;
     bool changed = false, drawn = false, off = false;
@@ -409,12 +572,16 @@ template <class W> static int FpHideParts(uint8_t* mr, uint8_t* rep, FpHidden& h
         uint8_t b[2];  // +0x10c being drawn, +0x10d shown or hidden
         if (!FpRead(b, p + 0x10c, 2) || !which(p)) continue;
         ++hid;
-        if (b[1]) {
-            int k = 0; while (k < h.n && h.was[k].part != p) ++k;
-            if (k < 96) { if (k == h.n) h.n = k + 1; h.was[k].part = p; h.was[k].val = b[0]; }
-            p[0x10d] = 0; changed = true;
+        int k = 0; while (k < h.n && h.was[k].part != p) ++k;
+        if (b[1] != to) {
+            if (k < 96) { if (k == h.n) h.n = k + 1; h.was[k].part = p; if (b[0] != to || !to) h.was[k].val = b[0]; }
+            p[0x10d] = to; changed = true;
         }
-        if (b[0]) { drawn = drawn || !b[1]; g_fpPart(p, false); off = true; }
+        if (b[0] && b[0] != to) {  // one that the game itself has switched off (0) stays off
+            drawn = drawn || b[1] == to;
+            if (to) { if (k < h.n && !h.was[k].val) h.was[k].val = b[0]; p[0x1a8] = to; }
+            g_fpPart(p, to != 0); off = true;
+        }
     }
     const double now = Now();
     if (off) _InterlockedOr(reinterpret_cast<volatile long*>(rep + 0x1a4), 0x1000000);  // as the game does after that call
@@ -430,7 +597,7 @@ static void FpShowParts(uint8_t* mr, uint8_t* rep, FpHidden& h) {
         g_fpVis(mr);  // the game's own value for every part
         for (int i = 0; i < n; ++i) {
             uint8_t* p = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(ptr[i]) & ~uintptr_t(3));
-            for (int k = 0; k < h.n; ++k) if (h.was[k].part == p && h.was[k].val && p[0x10d]) { p[0x1a8] = h.was[k].val; g_fpPart(p, true); }
+            for (int k = 0; k < h.n; ++k) if (h.was[k].part == p && h.was[k].val && p[0x10d]) { p[0x1a8] = h.was[k].val; if (!h.to || p[0x10c]) g_fpPart(p, true); }
         }
         _InterlockedOr(reinterpret_cast<volatile long*>(rep + 0x1a4), 0x1000000);
     }
@@ -520,7 +687,7 @@ static bool FpIsHeadPart(uint8_t* p, uint8_t* skel, bool* fresh = nullptr, std::
     uint8_t about[0x20] = {}; FpRead(about, mesh + 0x88, sizeof about);  // its lists: LODs, joints, bone boxes
     AcquireSRWLockExclusive(&g_fpMeshLock);
     const FpHeadSet* s = FpSetOf(skel);
-    uint64_t key = FpMix(s->mark, about, sizeof about); key = FpMix(key, &mesh, 8); key = FpMix(key, &skel, 8); key = FpMix(key, &bone, 4);
+    uint64_t key = FpMix(s->mark, about, sizeof about); key = FpMix(key, &mesh, 8); key = FpMix(key, &skel, 8); key = FpMix(key, &bone, 4); const bool everything = g_fpHide == 1; key = FpMix(key, &everything, 1);
     bool head = false;
     auto it = g_fpMeshHead->find(key);
     if (it != g_fpMeshHead->end()) head = it->second;
@@ -531,6 +698,7 @@ static bool FpIsHeadPart(uint8_t* p, uint8_t* skel, bool* fresh = nullptr, std::
         int all = 0, in = 0, nearby = 0;
         for (int i = 0; i < s->n; ++i) if (use[i]) { ++all; in += s->in[i]; nearby += s->near_[i]; if (all <= 5) names += " " + (s->name[i].empty() ? std::to_string(i) : s->name[i]); }
         head = in > 0 && nearby == all;
+        if (everything && !head && in > 0 && nearby > in && all <= 14) head = true;  // a raised hood: on the head, the neck and the shoulders
         if (g_fpMeshHead->size() > 4096) g_fpMeshHead->clear();
         (*g_fpMeshHead)[key] = head;
         if (fresh) *fresh = true;
@@ -554,7 +722,7 @@ static int FpHideHeadParts(uint8_t* mr, uint8_t* rep, FpHidden& h, const char* w
         if (fresh && ++g_fpPartLogs < 400) Log("FPB   %s part %d: %s", who, i, t.c_str());
         ++i;
         return head;
-    });
+    }, uint8_t(g_fpHeadMask.load()));
 }
 static std::atomic<uint8_t*> g_fpSmrType{nullptr};
 // The game draws cloth from the outside only. The side is chosen per technique of a material: shading group +0x20 the render effect,
@@ -639,15 +807,18 @@ static void FpBodyParts(uint8_t* smr, uint8_t* rep) {
     static uint8_t* hidIn = nullptr; static FpHidden was; static int listed = -1, lists = 0;
     if (!(g_fpOn && g_fpHide)) { if (hidIn == smr) FpShowParts(smr, rep, was); hidIn = nullptr; was.n = 0; return; }
     if (!g_fpSkelOk) return;
+    { static int with = -1; if (with != g_fpHide) { if (with >= 0 && hidIn == smr) FpShowParts(smr, rep, was); with = g_fpHide; } }
     const int hid = FpHideHeadParts(smr, rep, was, "Sam");
     g_fpSmrType = *reinterpret_cast<uint8_t**>(smr);  // from here on the head bone's name is known: other models can be judged
     int n = 0; FpRead(&n, smr + 0x60, 4);
     if ((n != listed) && lists < 8) { listed = n; ++lists; Log("FPB Sam's body model: %d drawn parts, %d of them in the head and hidden", n, hid); }
     if (hid) hidIn = smr;
 }
+static void (*g_fpAfterBlend)(uint8_t* smr) = nullptr;  // fp_mag.inc: the drum in the hand
 // After the game's blend of a skinned model.
 static void FpSkin(uint8_t* smr) {
     uint8_t* rep = g_fpRep.load(std::memory_order_relaxed);
+    if (g_fpAfterBlend) g_fpAfterBlend(smr);
     if (!rep || !FpWanted() || *reinterpret_cast<uint8_t**>(smr + 0x28) != rep) return;
     int flip = 0; uint8_t* rec[10] = {};
     double at[3]; float rot[9];
@@ -721,7 +892,7 @@ static void FpSkin(uint8_t* smr) {
 }
 // Face, hair, glasses and hats are models of their own, placed exactly on the head joint. A model seen there is remembered and stays
 // hidden while it is near the head: at a run its place and Sam's may be one frame apart.
-struct FpPiece { uint8_t* mr; FpHidden was; bool root; };  // root: stands at Sam's feet, only its head parts go
+struct FpPiece { uint8_t* mr; FpHidden was; bool root, lens = false; };  // root: stands at Sam's feet, only its head parts go
 //  // was: only touched by the model's own update
 static FpPiece g_fpPiece[48];
 static SRWLOCK g_fpPieceLock = SRWLOCK_INIT;
@@ -740,23 +911,52 @@ static std::string FpBonesOf(uint8_t* mr) {  // for the log
     ReleaseSRWLockExclusive(&g_fpMeshLock); return l;
 }
 // A model on the head joint: hats, but also glasses and masks, told by the names of its bones. Its skeleton is listed once in the log.
-static bool FpPieceIsHat(uint8_t* mr) {
-    static std::unordered_map<uint8_t*, std::pair<uint64_t, bool>>* seen = nullptr;
+// Glasses without a word for it in their bones ("Ludens Mask"): told by their shape. Every box of the meshes lies flat (its frame is 7 cm high, the lowest
+// hat 16 cm) and one part, the lenses, is wholly in front of the face. Boxes are in the bones' space: side, ahead, up from the head joint (measured 12-30).
+static int FpPartBoxes(uint8_t* p, float (*out)[6], int room) {  // the filled bone boxes of a part's (first) mesh, -1: unknown
+    uint8_t *mesh = nullptr, *vt = nullptr, *box = nullptr, *bs = nullptr; int nb = 0, k = 0;
+    FpRead(&mesh, p + 0xe0, 8);
+    for (int d = 0; d < 3 && mesh && FpRead(&vt, mesh, 8); ++d) { const uintptr_t kind = uintptr_t(vt - g_base); if (kind != 0x3bbc630 && kind != 0x3bbc868) break; uint8_t* l = nullptr; if (!FpRead(&l, mesh + (kind == 0x3bbc630 ? 0x90 : 0x88), 8) || !FpRead(&mesh, l, 8)) mesh = nullptr; }
+    if (!mesh || uintptr_t(vt - g_base) != 0x3c112b8 || !FpRead(&box, mesh + 0xa0, 8) || !box || !FpRead(&nb, box + 0x20, 4) || !FpRead(&bs, box + 0x28, 8)) return -1;
+    for (int i = 0; i < nb && i < 16 && k < room; ++i) { float v[8]; if (!FpRead(v, bs + i * 32, 32)) return -1; if (v[0] <= v[4]) { memcpy(out[k], v, 12); memcpy(out[k++] + 3, v + 4, 12); } }
+    return k;
+}
+// The lenses: one flat box as wide as the face. The frame has the arms or is deep, the nose pads are narrow.
+static bool FpIsLens(uint8_t* p) { float b[4][6]; return FpPartBoxes(p, b, 4) == 1 && b[0][3] - b[0][0] > 0.09f && b[0][4] - b[0][1] < 0.03f; }
+static bool FpGlassShape(uint8_t* mr) {
+    int n = 0; uint8_t** list = nullptr, *ptr[16];
+    if (!FpRead(&n, mr + 0x60, 4) || !FpRead(&list, mr + 0x68, 8) || n <= 0 || n > 16 || !FpRead(ptr, list, size_t(n) * 8)) return false;
+    bool front = false; int seen = 0;
+    for (int i = 0; i < n; ++i) {
+        float b[8][6]; const int k = FpPartBoxes(reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(ptr[i]) & ~uintptr_t(3)), b, 8); if (k < 0) return false;
+        for (int j = 0; j < k; ++j) { ++seen; if (!(b[j][5] - b[j][2] < 0.09f)) return false; front = front || b[j][1] > 0.06f; }
+    }
+    return seen && front;
+}
+static int FpPieceKind(uint8_t* mr) {  // 1 headwear, 2 glasses, 3 the Ludens pair, 0 neither
+    static std::unordered_map<uint8_t*, std::pair<uint64_t, int>>* seen = nullptr;
     uint8_t* skel = *reinterpret_cast<uint8_t**>(mr) == g_fpSmrType.load() ? FpSkelOf(mr) : nullptr;
-    if (!skel) return true;
+    if (!skel) return 1;
     AcquireSRWLockExclusive(&g_fpMeshLock);
-    if (!seen) seen = new std::unordered_map<uint8_t*, std::pair<uint64_t, bool>>;
+    if (!seen) seen = new std::unordered_map<uint8_t*, std::pair<uint64_t, int>>;
     const uint64_t mark = FpSkelMark(skel);
     auto it = seen->find(skel);
     if (it == seen->end() || it->second.first != mark) {
         std::string l; for (const std::string& n : FpSetOf(skel)->name) if (l.size() < 200) l += " " + n;
-        const bool hat = !FpHasWord(l, {"hair", "glass", "goggle", "mask", "eye", "beard"});
-        Log("FPB model on the head with bones%s: %s", l.c_str(), hat ? "headwear" : "not headwear");
+        int hat = !FpHasWord(l, {"hair", "glass", "goggle", "mask", "eye", "beard"}) ? 1 : FpHasWord(l, {"glass", "goggle"}) && !FpHasWord(l, {"hair", "mask", "beard"}) ? 2 : 0;
+        if (hat == 1 && FpGlassShape(mr)) hat = 3;
+        Log("FPB model on the head with bones%s: %s", l.c_str(), hat == 1 ? "headwear" : hat ? "glasses" : "not headwear");
         it = seen->insert_or_assign(skel, std::make_pair(mark, hat)).first;
     }
-    const bool hat = it->second.second;
+    const int hat = it->second.second;
     ReleaseSRWLockExclusive(&g_fpMeshLock);
     return hat;
+}
+static bool FpPieceIsHat(uint8_t* mr) { return FpPieceKind(mr) == 1; }
+static void FpGlassPutOn(uint8_t* mr, uint8_t* rep) {  // lab glassshow: a pair he does not wear
+    static uint8_t* one = nullptr; static int was = 0; if (was != g_fpGlassForce) { was = g_fpGlassForce; one = nullptr; } if (!was || (one && one != mr) || !FpHideReady()) return; one = mr;
+    int n = 0; uint8_t** list = nullptr, *ptr[16]; if (!FpRead(&n, mr + 0x60, 4) || !FpRead(&list, mr + 0x68, 8) || n <= 0 || n > 16 || !FpRead(ptr, list, size_t(n) * 8)) return;
+    for (int i = 0; i < n; ++i) { uint8_t* p = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(ptr[i]) & ~uintptr_t(3)); if (p[0x10c] != 255) { p[0x1a8] = p[0x10d] = 255; g_fpPart(p, true); _InterlockedOr(reinterpret_cast<volatile long*>(rep + 0x1a4), 0x1000000); } }
 }
 // After the game's placing of any model.
 static void FpModel(uint8_t* mr) {
@@ -766,7 +966,8 @@ static void FpModel(uint8_t* mr) {
         const FpHeadNow n = FpHeadGet(); double p[3], q = 0; memcpy(p, mr + 0x88, 24); for (int k = 0; k < 3; ++k) q += (p[k] - n.at[k]) * (p[k] - n.at[k]);
         if (q < 9.0) hang = FpHangOf(mr);
     }
-    if (FpHandModel(mr, hang)) return;
+    if (hang.odr && FpOdrModel(mr, hang.odr)) return;
+    if (FpPodModel(mr, hang) || FpHandModel(mr, hang)) return;
     const bool along = g_fpOn && g_fpWith && hang.joint < 0 && FpAlong(mr, hang);
     const bool offHead = hang.joint >= 0 && !(hang.joint >= kFpNeck1 && hang.joint <= kFpHead + 3);
     const bool want = g_fpOn && g_fpHide;
@@ -786,27 +987,30 @@ static void FpModel(uint8_t* mr) {
         if (FpSamPos(sam, &shown)) { feet = 0; for (int k = 0; k < 3; ++k) { const double x = at[k] - sam[k]; feet += x * x; } double e = 0; for (int k = 0; k < 3; ++k) { const double x = at[k] - sam[k] - h.off[k]; e += x * x; } d = std::min(d, e); }
     }
     if (offHead) d = 1e9;
-    const bool hat = want && g_fpHide == 2 && d < 0.4 * 0.4 && feet > 0.03 * 0.03 && FpPieceIsHat(mr);
+    const int kind = want && g_fpHide == 2 && d < 0.4 * 0.4 && feet > 0.03 * 0.03 ? FpPieceKind(mr) : 0;
+    const int glass = kind >= 2 && g_fpGlasses && g_fpHat ? kind : 0; const bool hat = kind == 1 || glass, clear = glass && g_fpGlasses == 2;
+    if (glass && g_fpGlassForce) FpGlassPutOn(mr, rep);
     if (!hat && along && FpAlongPut(mr, moved)) {}
-    else if (moved || (hat && d < 0.05 * 0.05 && now - h.t < 0.5)) FpHatFollow(mr, moved, hat);
-    if (hat) d = 1e9;  // stays visible, or comes back
+    else if (moved || (hat && d < 0.05 * 0.05 && now - h.t < 0.5)) FpHatFollow(mr, moved, hat, glass);
+    if (hat) d = clear ? 0 : 1e9;  // stays visible, or comes back; of clear glasses only the lenses go
     AcquireSRWLockExclusive(&g_fpPieceLock);
     FpPiece* mine = nullptr, *room = nullptr;
     for (FpPiece& p : g_fpPiece) { if (p.mr == mr) { mine = &p; break; } if (!room && !p.mr) room = &p; }
     bool hide = false, show = false;
     if (want && !mine && room && feet < 0.03 * 0.03 && *reinterpret_cast<uint8_t**>(mr) == g_fpSmrType.load()) {
-        room->mr = mr; room->was = FpHidden{}; room->root = true; mine = room; ++known; Log("FPB another model at Sam's feet: %p", mr);
+        room->mr = mr; room->was = FpHidden{}; room->root = true; room->lens = false; mine = room; ++known; Log("FPB another model at Sam's feet: %p", mr);
     }
+    if (mine && !mine->root && mine->lens != clear) d = 1e9;  // another choice: first everything back
     if (mine && mine->root) d = want && feet < 0.6 * 0.6 ? 0.1 : 1e9;  // stays while it is with Sam
     static thread_local FpHidden back;
     if (want && now - h.t < 0.5 && d < 0.05 * 0.05) {
-        if (!mine && room) { room->mr = mr; room->was = FpHidden{}; room->root = false; mine = room; ++known; Log("FPB piece on the head found: %p, %.1f cm from the joint", mr, std::sqrt(d) * 100); }
+        if (!mine && room) { room->mr = mr; room->was = FpHidden{}; room->root = false; room->lens = clear; mine = room; ++known; Log("FPB piece on the head found: %p, %.1f cm from the joint", mr, std::sqrt(d) * 100); }
         hide = mine != nullptr;
     } else if (mine) { if (want && d < 0.4 * 0.4) hide = true; else { back = mine->was; mine->mr = nullptr; mine = nullptr; --known; show = true; } }
     ReleaseSRWLockExclusive(&g_fpPieceLock);
     if (show) FpShowParts(mr, rep, back);
     if (hide && mine->root) FpHideHeadParts(mr, rep, mine->was, "feet model");
-    else if (hide) FpHideParts(mr, rep, mine->was, [](uint8_t*) { return true; });
+    else if (hide) FpHideParts(mr, rep, mine->was, [clear](uint8_t* p) { return !clear || FpIsLens(p); }, uint8_t(g_fpHeadMask.load()));
 }
 
 
@@ -929,7 +1133,7 @@ static void FpFaceTick(uint8_t* o, int kind) {
     }
     const FpMeshFn sw = reinterpret_cast<FpMeshFn>(g_sigs[S_FPMESH].at);
     if (!sw) return;
-    FpInst v[64]; const int n = FpInstances(o, kind, v, 64); bool changed = false;
+    FpInst v[64]; const int n = FpInstances(o, kind, v, 64), to = g_fpHeadMask; bool changed = false;
     if (mine) {
         uint64_t shown_ = 0; static std::atomic<int> says{0};
         for (int i = 0; i < n; ++i) {
@@ -938,28 +1142,46 @@ static void FpFaceTick(uint8_t* o, int kind) {
             if (!what || (what == 2 && g_fpHide == 2)) {
                 if (v[i].asked && i < 64) shown_ |= 1ull << i;
                 for (int k = 0; k < mine->n; ++k) if (mine->was[k].inst == v[i].inst) {  // hidden before the setting changed
-                    if (!v[i].asked) { sw(v[i].inst, mine->was[k].val); changed = true; }
+                    if (v[i].asked == to) { sw(v[i].inst, mine->was[k].val); changed = true; }
                     mine->was[k] = mine->was[--mine->n]; break;
                 }
                 continue;
             }
             ++c_fpFaceOff;
-            if (v[i].asked) { static std::atomic<int> n_{0}; if (n_++ < 80) Log("FPB the game wants to show a mesh that is hidden as face or hair: %p (%s %p)", v[i].res, kFpKindName[kind], o); }
-            if (!v[i].asked) { if (v[i].applied) ++c_fpFaceLeft; continue; }
+            if (v[i].asked && v[i].asked != to) { static std::atomic<int> n_{0}; if (n_++ < 80) Log("FPB the game wants to show a mesh that is hidden as face or hair: %p (%s %p)", v[i].res, kFpKindName[kind], o); }
+            if (!v[i].asked || v[i].asked == to) { if (v[i].applied != v[i].asked) ++c_fpFaceLeft; continue; }
             int k = 0; while (k < mine->n && mine->was[k].inst != v[i].inst) ++k;
             if (k == 64) k = mine->n = 0;  // many rebuilt meshes since: only the present ones matter
             if (k == mine->n) ++mine->n;
             mine->was[k].inst = v[i].inst; mine->was[k].val = v[i].asked;
-            sw(v[i].inst, 0); changed = true;
+            sw(v[i].inst, to); changed = true;
         }
         if (!own && mine->shown != shown_) {  // which of a cover's meshes are left in the picture, when that changes
             if (says++ < 60) { std::string l; for (int i = 0; i < n; ++i) if (shown_ >> i & 1) { char t[24]; sprintf_s(t, " %p", v[i].res); l += t; } Log("FPB %s %p still shows:%s", kFpKindName[kind], o, l.c_str()); }
             mine->shown = shown_;
         }
-    } else for (int i = 0; i < n; ++i) for (int k = 0; k < back.n; ++k) if (back.was[k].inst == v[i].inst && !v[i].asked) { sw(v[i].inst, back.was[k].val); changed = true; break; }
+    } else for (int i = 0; i < n; ++i) for (int k = 0; k < back.n; ++k) if (back.was[k].inst == v[i].inst && (!v[i].asked || v[i].asked == to)) { sw(v[i].inst, back.was[k].val); changed = true; break; }
     if (changed) _InterlockedOr(reinterpret_cast<volatile long*>(rep + 0x1a4), 0x1000000);  // as the game does after its own call
 }
 
+// FP66: a page with a stage far from Sam (garage, cargo): its front is where the player faced when it opened, not where he once recentred. Seen in the
+// user's log 12-30: he stood turned 88 degrees at the terminal, so the garage's truck was beside him and he saw a bare wall.
+static struct { bool on = false; float yaw = 0, x = 0, z = 0; } g_fpStage;
+static FpTorso g_fpTorso66;  // the player's body in the room, also while the game's camera is used
+static void FpStageTick(bool page, bool scene, float dt) {
+    float yaw, x, z; static bool wasScene = false; const bool was = g_fpStage.on && scene == wasScene; wasScene = scene;
+    if (g_poseValid) { const V3 f = QRot(g_pose[0], {0, 0, -1}); if (f.x * f.x + f.z * f.z > 0.04f) g_fpTorso66.Step(std::atan2(f.x, -f.z), dt); } else g_fpTorso66.have = false;
+    if (scene) {  // a scene is a film: its front is where the player's body is turned when it starts. A little beside the middle it stays there.
+        if (!was) g_fpStage.on = false;
+        if (!was && g_poseValid && g_fpTorso66.have) { g_fpStage.on = std::fabs(g_fpTorso66.yaw) > 0.45f; g_fpStage.yaw = -g_fpTorso66.yaw; g_fpStage.x = (g_pose[0].px + g_pose[1].px) * 0.5f; g_fpStage.z = (g_pose[0].pz + g_pose[1].pz) * 0.5f; static int n = 0; if (g_fpStage.on && n++ < 60) Log("FPB a scene starts while you face %.0f degrees from the middle: its front goes there", g_fpStage.yaw * 57.2958f); }
+        return;
+    }
+    g_fpStage.on = page && g_poseValid; if (!g_fpStage.on) return;
+    if (g_heldLook && XrHeldFacing(&yaw, &x, &z)) { g_fpStage.yaw = yaw; g_fpStage.x = x; g_fpStage.z = z; }
+    else if (!was) { const V3 f = QRot(g_pose[0], {0, 0, -1}); g_fpStage.yaw = std::atan2(-f.x, -f.z); g_fpStage.x = (g_pose[0].px + g_pose[1].px) * 0.5f; g_fpStage.z = (g_pose[0].pz + g_pose[1].pz) * 0.5f; }
+    static int says = 0; if (!was && says++ < 60) Log("FPB a page away from Sam: its front is %.0f degrees from the middle, where you look", g_fpStage.yaw * 57.2958f);
+}
+static void FpStageTurn(XrEyePose& p) { if (g_fpStage.on) FpFaceFrom(g_fpStage.yaw, g_fpStage.x, g_fpStage.z, &p.qx, &p.px); }
 // Once per frame with the game's camera; decides whether the view is in Sam's head and where.
 static void FpViewTick(const double* pos, const float* R, const float* F, const float* U) {
     const double now = Now();
@@ -976,9 +1198,11 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         ride = ride && std::isfinite(vx_[3]) && std::isfinite(vx_[4]) && vx_[3] * vx_[3] + vx_[4] * vx_[4] > 1e-3f;
         if (ride) vehYaw = std::atan2(vx_[4], vx_[3]);
     }
+    static bool notRoom = false; if (!g_pivotOn) notRoom = false; else if (g_fpGunKind.load() || g_fpAction.load() == 9 || g_fpAction.load() == 19) notRoom = true;  // FP73: a ladder held far down turned the camera in place too; in the room his hands are empty
+    static double rodeAt = -100; if (ride) rodeAt = now;  // FP69: just out of a truck the game's camera stands still as in a room
     if (!FpWanted()) why = "third person chosen";
-    else if (g_pCap60 && *g_pCap60) why = "cutscene";
-    else if (g_heldMenuOn) why = "menu";
+    else if (g_pCap60 && *g_pCap60 && !g_fpTerm) why = "cutscene";
+    else if (g_heldMenuOn && !g_heldLook) why = "menu";
     else if (!FpSamPos(sam, &shown)) why = "Sam not found";
     else if (g_fpParent.load() && !ride && !hang) why = "Sam is attached to something (vehicle)";
     else {
@@ -986,7 +1210,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         dist = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (dist > (ride || hang ? 30.0 : 12.0)) why = "game camera is far from Sam";
         // At his head the game shows its own look-around view: the picture stays the mod's. Turning in place away from him: a room's fixed camera.
-        else if (g_pivotOn && dist > 0.9) why = "camera turns in place (private room)";
+        else if (g_pivotOn && !notRoom && !ride && !(now - rodeAt < 12 && g_fpAction.load() == 1) && dist > 0.9 && g_fpAction.load() != 5 && (now - g_fpRoomSeen.load() > 0.5 || now - g_fpRoomBack.load() < 0.3)) why = "camera turns in place (private room)";
         else { static bool near_ = false; static int says = 0; const bool is = !ride && dist < 0.4; if (is != near_ && says++ < 60) Log("FPB the game's own look-around camera %s, first person stays", is ? "on" : "off"); near_ = is; }
     }
     // Heading from forward and up together, as in EyeCam: right also when the camera looks straight down.
@@ -996,7 +1220,10 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     const float hand = (hy * R[0] - hx * R[1]) < 0 ? -1.0f : 1.0f;
     const float gamePitch = std::asin(std::clamp(F[2], -1.0f, 1.0f));
 
+    const bool scene_ = g_pCap60 && *g_pCap60 && !g_fpTerm && FpWanted(); FpStageTick(why && !scene_ && FpWanted() && (g_heldLook || dist > 12.0), scene_, float(dt));
+    static float leftYaw = 0; static double leftAt = -100;  // FP64: where the player looked from when a terminal took the view
     if (why) {
+        if (g_fpOn && (g_fpMenu || (g_pCap60 && *g_pCap60))) { leftYaw = g_fpT.viewYaw; leftAt = now; }
         if (g_fpBadSince == 0) g_fpBadSince = now;
         // Near walls the game camera may pass close to Sam for a moment: wait a little there, leave at once for the rest.
         const bool wait = g_fpOn && dist > 0 && now - g_fpBadSince < 0.3;
@@ -1011,9 +1238,9 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     } else g_fpBadSince = 0;
     if (!g_fpOn) {
         if (g_fpSince == 0) g_fpSince = now;
-        if (now - g_fpSince < 0.35) return;
+        if (now - g_fpSince < 0.35 && !g_fpTerm && !g_fpMenu) return;
         g_fpOn = true; g_fpWhy = ""; g_fpZ = sam[2]; g_fpLogAt = 0; g_fpHeadUsed = false;
-        g_fpT.Reset(gameYaw, gamePitch); g_fpNeck.have = false; g_fpBody = FpBody{}; g_fpSpeed = 0; g_fpRideT = FpRide{}; g_fpTilt = FpTilt{}; g_fpHadVeh = false; g_fpTwist = FpTwist{}; g_fpSwing = FpSwing{};
+        g_fpT.Reset(gameYaw, gamePitch); if (g_fpMenu ? leftAt > 0 : g_fpTerm && now - leftAt < 6) g_fpT.viewYaw = g_fpT.gazeYaw = leftYaw; g_fpNeck.have = false; g_fpBody = FpBody{}; g_fpSpeed = 0; g_fpRideT = FpRide{}; g_fpTilt = FpTilt{}; g_fpHadVeh = false; g_fpTwist = FpTwist{}; g_fpSwing = FpSwing{};
         memcpy(g_fpEye, sam, 24); g_fpEye[2] += 1.5;
         Log("FPB view in Sam's head: Sam %.2f %.2f %.2f (%s pose), game camera %.2f m away, %.2f m above Sam's feet, hand %.0f", sam[0], sam[1], sam[2], shown ? "shown" : "entity", dist, pos[2] - sam[2], hand);
     }
@@ -1037,6 +1264,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     in.padFresh = GetTickCount64() - g_fpPadAt.load() < 500;
     const uint32_t bits = g_fpPadBits.load();
     in.rx = g_fpPadRx.load(); in.aim = (bits & 1) != 0; in.wheel = (bits & 2) != 0;
+    if (g_heldLook) { in.wheel = true; g_fpT.Rest(); }  // FP65: the map swings the game's camera down by itself, the steering took that for an inverted stick and aimed at the ground ever after
     if (VrPad v; in.aim && XrPad(&v) && v.gripOnly) in.aim = false;  // Sam's hand holds on to something
     if (ride) { in.ride = true; in.aim = false; in.padFresh = true; if (GetTickCount64() - g_fpPadAt.load() >= 500) in.rx = 0; }  // the left trigger is the brake here
     const FpHeadNow seat = FpHeadGet(); float swing = 0;
@@ -1048,7 +1276,27 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         swing = c;
     }
     const bool wasRide = g_fpRideT.on, wasSettled = g_fpRideT.settled;
-    in.carry = g_fpRideT.Step(ride, vehYaw, seat.yaw, now - seat.t < 0.5, g_fpT.viewYaw, std::fabs(in.rx) > 0.3f, float(dt)) + swing;
+    // FP69: getting in a truck ends in a small scene, and for a moment Sam has no head. The eyes went to standing height, over the roof, where the roof hid
+    // him, so the game never worked his body out again until it moved. There the eyes stay at the seat (0.7 to 0.8 m in every log) and ahead is the truck's front.
+    const bool blind = ride && g_fpTruck.load() && now - seat.t > 0.25;
+    { static bool was_ = false; static int n = 0; if (blind != was_ && n++ < 60) Log("FPB in the truck: %s", blind ? "Sam's head is not worked out, the eyes stay at the seat" : "Sam's head is back"); was_ = blind; }
+    in.carry = g_fpRideT.Step(ride, vehYaw, blind ? vehYaw : seat.yaw, blind || now - seat.t < 0.5, g_fpT.viewYaw, std::fabs(in.rx) > 0.3f, float(dt)) + swing;
+    {   // FP68: ladder, rope, zipline, private room: once to Sam's front (seen in the user's log 12-30: in the room he sat with his back to the view)
+        static FpFront front; static FpRound round_; static int was_ = -1; static bool cut = false; const int act = g_fpAction.load(); static double late = -9;
+        const bool room_ = act == 26 || act == 27;
+        if (act != was_) { was_ = act; round_ = FpRound{}; if (room_ || act == 19 || act == 9 || act == 13) { late = now; cut = room_; } else { late = -9; front.on = false; } }
+        if (late > 0 && !ride && now - seat.t < 0.2) {
+            late = -9; front.Start(g_fpT.gazeYaw); static int n = 0;
+            if (n++ < 100) Log("FPB view to Sam's front (%s): he faces %.0f, you looked at %.0f", room_ ? "private room" : act == 19 ? "ladder" : act == 9 ? "rope" : "zipline", seat.yaw * 57.2958f, g_fpT.gazeYaw * 57.2958f);
+        }
+        if (act == 9 && !ride && !front.on && late < 0 && now - seat.t < 0.2 && round_.Step(seat.yaw, g_fpT.gazeYaw, g_fpPadL.load(), float(dt))) { front.Start(g_fpT.gazeYaw); cut = false; static int m = 0; if (m++ < 100) Log("FPB view to Sam's front (he turned round on the rope): he faces %.0f, you looked at %.0f", seat.yaw * 57.2958f, g_fpT.gazeYaw * 57.2958f); }
+        in.carry += front.Step(seat.yaw, cut, std::fabs(in.rx) > 0.3f, float(dt));
+    }
+    if (g_fpSnap && !ride && !in.wheel && !in.aim) {
+        static bool ready = true; const float r = std::fabs(in.rx);
+        if (r <= 0.3f) ready = true; else if (ready && r >= 0.5f) { ready = false; in.carry -= in.hand * (in.rx > 0 ? 1.0f : -1.0f) * g_fpSnap / 57.2958f; }
+        in.rx = 0;
+    }
     if (ride != wasRide) { Log("FPB first person %s a vehicle: it faces %.0f, Sam %.0f, the view %.0f degrees", ride ? "in" : "out of", vehYaw * 57.2958f, seat.yaw * 57.2958f, g_fpT.viewYaw * 57.2958f); if (!ride) { g_fpZ = sam[2]; g_fpBody = FpBody{}; } }
     if (ride && !wasSettled && g_fpRideT.settled) Log("FPB seated: Sam faces %.0f degrees from the vehicle's front, head %.2f %.2f %.2f from his place, the view comes round from %.0f", FpWrap(seat.yaw - vehYaw) * 57.2958f, seat.off[0], seat.off[1], seat.off[2], g_fpT.viewYaw * 57.2958f);
     g_fpTilt.Step(ride, vx_ + 3, vx_ + 6, g_fpTiltMode, g_fpRideT.settled, float(dt));
@@ -1057,10 +1305,10 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         double o[3] = {g_fpEye[0], g_fpEye[1], g_fpEye[2]};
         float to = g_fpT.gazeYaw;
         XrEyePose hp{};
-        if (g_fpHandAim && g_poseValid && XrHand(1, &hp)) {
-            const V3 f = QRot(hp, {0, 0, -1});
-            if (f.x * f.x + f.z * f.z > 0.02f) {
-                in.byHand = true; in.pointRight = std::atan2(f.x, -f.z); in.pointPitch = aimUp = std::asin(std::clamp(f.y, -1.0f, 1.0f));
+        if (g_fpHandAim && g_poseValid && FpAimHand(&hp)) {
+            const V3 f = QRot(hp, {0, 0, -1}), u = QRot(hp, {0, 1, 0}); const float ff[3] = {f.x, f.y, f.z}, uu[3] = {u.x, u.y, u.z};
+            if (FpPoint(ff, uu, &in.pointRight, &in.pointPitch)) {
+                in.byHand = true; aimUp = in.pointPitch;
                 to = FpWrap(g_fpT.viewYaw - hand * in.pointRight);
                 const float x = hp.px - g_fpNeck.ox, y = hp.py - g_fpNeck.oy, z = hp.pz - g_fpNeck.oz, c = std::cos(g_fpT.viewYaw), s = std::sin(g_fpT.viewYaw);
                 if (x * x + y * y + z * z < 4.0f) { o[0] += hand * s * x - c * z; o[1] += -hand * c * x - s * z; o[2] += y; }
@@ -1077,16 +1325,21 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         in.aimPitch = float(std::atan2(tz, std::sqrt(tx * tx + ty * ty))) - aimUp;
         if (std::fabs(in.aimYaw) > 0.6f) in.aimYaw = 0;
         if (std::fabs(in.aimPitch) > 0.6f) in.aimPitch = 0;
-        if (in.byHand && g_fpHandBeam) FpHandBeam(o, end);
+        if (in.byHand && g_fpHandBeam) {  // from the gun, as it is seen, to the same spot
+            double from[3]; float ga[9]; if (FpGunNow(from, ga)) FpWithHand(from); else memcpy(from, o, 24);
+            { AcquireSRWLockShared(&g_fpHeadLock); const auto rig = g_fpRig; ReleaseSRWLockShared(&g_fpHeadLock); if (now - rig.at < 0.1) memcpy(from, rig.p, 24); }
+            const double far_[3] = {from[0] + end[0] - o[0], from[1] + end[1] - o[1], from[2] + end[2] - o[2]};  // along the barrel, as the shot goes
+            FpHandBeam(from, far_);
+        }
     }
     static bool wasByHand = false;
     if (in.byHand != wasByHand) { wasByHand = in.byHand; if (in.byHand) { static int n = 0; if (n++ < 60) Log("FPB aiming with the right hand: it points %.0f degrees right and %.0f up of the view, the head %.0f and %.0f", in.pointRight * 57.2958f, in.pointPitch * 57.2958f, in.headRight * 57.2958f, headPitch * 57.2958f); } }
     if (in.aim != g_fpHudAim) {  // the aiming dot is in the middle of the HUD: keep that in front of the eyes while aiming
         g_fpHudAim = in.aim;
-        if (in.aim && g_set.hudMode == 0) XrSetHud(1, g_set.hudSize / 100.0f, 0.0f, 0.0f, g_set.hudDist / 100.0f); else ApplyPanels();
+        if (in.aim && g_set.hudMode != 2) XrSetHud(1, g_set.hudSize / 100.0f, 0.0f, 0.0f, g_set.hudDist / 100.0f, true, g_set.hudX / 100.0f, g_set.hudY / 100.0f); else ApplyPanels();
     }
     static bool hudOff = false;  // away from the middle
-    if (in.aim && g_set.hudMode == 0 && (in.byHand || hudOff)) XrSetHud(1, g_set.hudSize / 100.0f, hudX, hudY, g_set.hudDist / 100.0f);
+    if (in.aim && g_set.hudMode != 2 && (in.byHand || hudOff)) XrSetHud(1, g_set.hudSize / 100.0f, hudX, hudY, g_set.hudDist / 100.0f, true, g_set.hudX / 100.0f, g_set.hudY / 100.0f);
     hudOff = in.aim && in.byHand;
     g_fpT.turnSpeed = g_fpTurnDeg * kFpPi / 180.0f;
     const int flips = g_fpT.yaw.flips + g_fpT.pitch.flips * 16;
@@ -1094,14 +1347,14 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     g_fpT.Step(in);
     if (g_fpT.yaw.flips + g_fpT.pitch.flips * 16 != flips) Log("FPB the game camera turned the other way: steering sign now sideways %.0f%s, up/down %.0f%s", g_fpT.yaw.sign, g_fpT.yaw.off ? " (given up)" : "", g_fpT.pitch.sign, g_fpT.pitch.off ? " (given up)" : "");
     {  // how well the aim held, once per pull of the left trigger
-        static int n = 0, good = 0, bad = 0, logs = 0; static float worst = 0, fast = 0, before = 0; static double t0 = 0;
+        static int n = 0, good = 0, bad = 0, logs = 0; static float worst = 0, fast = 0, before = 0, lastE = 0; static double t0 = 0;
         if (in.aim) {
             const float ey = FpWrap(g_fpT.aimAt + in.aimYaw - gameYaw) * std::cos(aimUp), ep = std::clamp(aimUp + in.aimPitch, -1.0f, 1.0f) - gamePitch, e = std::sqrt(ey * ey + ep * ep) * 57.2958f;
             if (n == 0) { t0 = now; for (auto& q : c_fpBeam) q = 0; } else if (dt > 0.004) fast = std::max(fast, std::fabs(FpWrap(gameYaw - before)) / float(dt) * 57.2958f);
             if (now - t0 > 0.4) { good += e < 2; bad += e > 10; worst = std::max(worst, e); }
-            ++n; before = gameYaw;
+            ++n; before = gameYaw; lastE = e;
         } else if (n) {
-            if (n > 40 && logs++ < 200) Log("FPB aimed %.1f s: within 2 degrees %d%%, more than 10 off %d%%, worst %.0f, game camera turned up to %.0f degrees a second", now - t0, good * 100 / n, bad * 100 / n, worst, fast);
+            if (n > 40 && logs++ < 200) Log("FPB aimed %.1f s: within 2 degrees %d%%, more than 10 off %d%%, worst %.0f, at the end %.1f, game camera turned up to %.0f degrees a second", now - t0, good * 100 / n, bad * 100 / n, worst, lastE, fast);
             static int lasers = 0;
             if (n > 20 && lasers++ < 200) Log("FPB laser while aiming, %d frames: %u updates, %u switched on by the game, %u in the picture, %u drawn by the mod", n, c_fpBeam[0].load(), c_fpBeam[1].load(), c_fpBeam[2].load(), c_fpBeam[3].load());
             n = good = bad = 0; worst = fast = 0;
@@ -1117,18 +1370,26 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     const bool moves = g_fpPadL.load() > 0.15f;
     if (moves) movedAt = now;
     const bool wasTurning = g_fpBody.turning, gaveUp = g_fpBody.gaveUp;
-    const bool may = !ride && !hang && g_fpBodyTurn && in.padFresh && !in.aim && !in.wheel && bits == 0 && useHead && head.off[2] > 1.25f && now - movedAt > 0.4 && g_fpSpeed < 0.3f;
+    const bool may = !ride && !hang && !g_heldLook && g_fpBodyTurn && in.padFresh && !in.aim && !in.wheel && bits == 0 && useHead && head.off[2] > 1.25f && now - movedAt > 0.4 && g_fpSpeed < 0.3f;
     const float turn = g_fpBody.Step(head.yaw, g_fpT.gazeYaw, float(dt), may, moves);
     static int turnLogs = 0;
     if (turnLogs < 60 && (g_fpBody.turning != wasTurning || g_fpBody.gaveUp != gaveUp)) { ++turnLogs; Log("FPB body %s: faces %.0f, looking at %.0f degrees", g_fpBody.turning ? "starts to turn" : g_fpBody.gaveUp ? "did not turn, left alone until you walk" : "turn ends", head.yaw * 57.2958f, g_fpT.gazeYaw * 57.2958f); }
     g_fpTurnBy = turn;
     {   // the drawn body under the player; on ladders and ropes, in vehicles and lying down it stays as the game has it
         if (std::fabs(climbs) > 0.3f && g_fpSpeed < 0.35f) climbAt = now;
-        const bool with = g_fpWith && !ride && !hang && useHead && head.off[2] > 0.75f && now - climbAt > 1.5;
-        g_fpTwist.Step(head.yaw, g_fpT.gazeYaw, float(dt), with, in.aim ? 0.9f : moves || g_fpSpeed > 0.4f ? 0.35f : 0.6f);
+        const int does = g_fpAction.load(); const bool with = g_fpWith && !ride && !hang && does != 8 && does != 9 && does != 19 && useHead && head.off[2] > 0.75f && now - climbAt > 1.5;
+        // FP69: the upper body half way between the look and the shoulders the hands show
+        XrEyePose q_[2]; float eye_[3] = {last[0], last[1], last[2]}, hand_[2][3]; const bool two = g_fpChestOn && g_poseValid && XrHand(0, &q_[0], true) && XrHand(1, &q_[1], true); static float lean = 0;
+        for (int h = 0; h < 2 && two; ++h) { hand_[h][0] = q_[h].px; hand_[h][1] = q_[h].py; hand_[h][2] = q_[h].pz; }
+        if (two) g_fpChest.Step(g_fpSize, eye_, in.headRight, hand_, float(dt)); else g_fpChest.have = false;
+        lean += ((two ? -hand * FpWrap(g_fpChest.yaw - in.headRight) : 0.0f) - lean) * (1.0f - std::exp(-float(std::clamp(dt, 0.0, 0.1)) / 0.08f));
+        XrSetBody(two ? g_fpChest.yaw : in.headRight, g_fpSize.drop, g_poseValid);
+        static double saidAt = 0; static int says69 = 0; if (two && now - saidAt > 10 && says69++ < 300) { saidAt = now; Log("FPB shoulders: you look %.0f, your shoulders %.0f, the drawn chest %.0f (degrees in the room), Sam's legs %.0f from the look", in.headRight * 57.2958f, g_fpChest.raw * 57.2958f, g_fpChest.yaw * 57.2958f, FpWrap(head.yaw - g_fpT.gazeYaw) * 57.2958f); }
+        if (!g_heldLook) g_fpTwist.Step(head.yaw, g_fpT.gazeYaw, float(dt), with, two ? in.aim ? 0.35f : 0.09f : in.aim ? 0.9f : moves || g_fpSpeed > 0.4f ? 0.35f : 0.6f, lean);
         AcquireSRWLockExclusive(&g_fpHeadLock); g_fpTwistWant.at = g_fpTwist.at; g_fpTwistWant.w = g_fpTwist.Weight(); g_fpTwistWant.t = now; ReleaseSRWLockExclusive(&g_fpHeadLock);
     }
     g_fpPadOffset = hand * FpWrap(hand * g_fpT.offset - (ride ? 0.0f : g_fpSwing.swung));  // he keeps his course while the view comes round
+    g_fpPadSam = hand * FpWrap(head.yaw - gameYaw);
     g_fpPadCorr = g_fpT.yaw.corr;
     g_fpPadPitch = g_fpT.pitch.corr;
     g_fpViewAt = ride ? 0 : GetTickCount64();  // 0: the game gets the sticks as they are
@@ -1141,7 +1402,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     if (ride || hang || std::fabs(sam[2] - g_fpZ) > 1.0) g_fpZ = sam[2];
     else g_fpZ += (sam[2] - g_fpZ) * (1.0 - std::exp(-std::clamp(dt, 0.0, 0.1) / 0.03));
     const double fwd = g_fpFwd / 100.0;
-    const double want[3] = {useHead ? head.view[0] : 0.0, useHead ? head.view[1] : 0.0, useHead ? head.view[2] + g_fpUp / 100.0 : g_fpHeight / 100.0};
+    const double want[3] = {useHead ? head.view[0] : 0.0, useHead ? head.view[1] : 0.0, useHead ? head.view[2] + g_fpUp / 100.0 : blind ? 0.77 + g_fpUp / 100.0 : g_fpHeight / 100.0};
     static const double kEase[3] = {0.30, 0.04, 0.0};
     if (ride && g_fpHadVeh && g_fpHeadUsed) {  // the eased place goes along with the vehicle's turn and slope at once
         double in_[3], out_[3];
@@ -1162,23 +1423,31 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     g_fpEye[0] = sam[0] + g_fpOffS[0] + cg * fwd; g_fpEye[1] = sam[1] + g_fpOffS[1] + sg * fwd; g_fpEye[2] = g_fpZ + g_fpOffS[2];
     {  // the same for the hat and hood: the headset's middle and directions, back to where the head joint would be
         FpHeadWant w{};
+        const float hood = (g_fpHoodBack + std::max(0, 12 - g_fpHoodBack) * g_fpOdrAct) / 100.0f;
         const float x = g_poseValid ? last[0] - g_fpNeck.ox : 0, y = g_poseValid ? last[1] - g_fpNeck.oy : 0, z = g_poseValid ? last[2] - g_fpNeck.oz : 0;
         const V3 f = g_poseValid ? QRot(g_pose[0], {0, 0, -1}) : V3{0, 0, -1}, u = g_poseValid ? QRot(g_pose[0], {0, 1, 0}) : V3{0, 1, 0};
         for (int k = 0; k < 3; ++k) {
             auto world = [&](float a, float b, float c_) { return ax[k] * a + ax[6 + k] * b - ax[3 + k] * c_; };
             w.f[k] = world(f.x, f.y, f.z); w.u[k] = world(u.x, u.y, u.z);
-            w.off[k] = float(g_fpEye[k] - sam[k]) + world(x, y, z) - w.f[k] * float(fwd) - w.u[k] * (g_fpUp / 100.0f);
+            w.eye[k] = float(g_fpEye[k] - sam[k]) + world(x, y, z);
+            w.off[k] = float(g_fpEye[k] - sam[k]) + world(x, y, z) - w.f[k] * (float(fwd) + hood) - w.u[k] * (g_fpUp / 100.0f - hood * 0.5f);
         }
+        { float eye[3]; for (int k = 0; k < 3; ++k) eye[k] = float(g_fpEye[k] - sam[k]) + ax[k] * x + ax[6 + k] * y - ax[3 + k] * z; FpOdrTick(eye, g_fpT.gazeYaw, hand, float(dt)); }
         w.t = now;
         AcquireSRWLockExclusive(&g_fpHeadLock); g_fpWant = w; ReleaseSRWLockExclusive(&g_fpHeadLock);
     }
     {   // Sam's hands: the headset's space to the world as for the view, seen from Sam's place
         static float aimW = 0;
         FpHandsWant w{}; XrEyePose gp{}, hp{};
+        {   // FP61: what is found here is drawn a frame later: the hands as they will be then
+            static const int on_ = IniInt(L"FirstPerson", L"HandAhead", 100); static float frame = 0.012f; if (dt > 0.004 && dt < 0.05) frame += (float(dt) - frame) * 0.05f;
+            g_xrHandAhead = int64_t(std::min(frame, 0.030f) * float(std::clamp(on_, 0, 200)) * 1e7f);
+        }
         if (g_poseValid) g_fpTorso.Step(in.headRight, float(dt)); else g_fpTorso.have = false;
-        for (int h = 0; h < 2 && g_fpArms && !ride && !hang && g_poseValid; ++h) {
+        bool atBar[2] = {}, seat[2] = {}; int plate = 0;
+        for (int h = 0; h < 2 && g_fpArms && !hang && g_poseValid; ++h) {
             static bool back[2] = {}; static double backAt[2] = {};
-            if (!XrHand(h, &gp, true)) { w.back[h] = back[h] && now - backAt[h] < 0.7; continue; }  // the headset does not see behind the player: a short gap does not count
+            if (!XrHand(h, &gp, true, true)) { w.back[h] = back[h] && now - backAt[h] < 0.7; continue; }  // the headset does not see behind the player: a short gap does not count
             w.back[h] = back[h] = FpLowBack(gp.px - last[0], gp.py - last[1], gp.pz - last[2], g_fpTorso.yaw, back[h]); backAt[h] = now;
             float x[3], y[3], z[3], p[3];
             auto world = [&](V3 v, float* o) { for (int k = 0; k < 3; ++k) o[k] = ax[k] * v.x + ax[6 + k] * v.y - ax[3 + k] * v.z; };
@@ -1187,31 +1456,87 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
             {
                 static bool over[2] = {}; const V3 l = QRot(g_pose[0], {0, 0, -1}); float look[3], dir[3], eye[3];
                 world(l, look); world({last[0] - g_fpNeck.ox, last[1] - g_fpNeck.oy, last[2] - g_fpNeck.oz}, eye);
-                XrEyePose ap{}; if (XrHand(h, &ap)) world(QRot(ap, {0, 0, -1}), dir); else for (int k = 0; k < 3; ++k) dir[k] = -z[k];
+                XrEyePose ap{}; if (XrHand(h, &ap, false, true)) world(QRot(ap, {0, 0, -1}), dir); else for (int k = 0; k < 3; ++k) dir[k] = -z[k];
                 for (int k = 0; k < 3; ++k) { w.palm[h][k] = g_fpEye[k] + p[k]; w.point[h][k] = dir[k]; eye[k] = p[k] - eye[k]; }
                 w.over[h] = over[h] = FpOverShoulder(eye, look, over[h]);
             }
             for (int k = 0; k < 3; ++k) p[k] += float(g_fpEye[k] - sam[k]);
             FpArmFromGrip(h, x, y, z, p, g_fpHandBack / 100.0f, g_fpHandOut / 100.0f, w.off[h], w.fingers[h], w.thumb[h]);
-            w.on[h] = true;
-            if (h == 1 && XrHand(1, &hp)) {  // with a weapon in it: the game's own hold, turned from where the game aims to where the hand points
+            w.on[h] = !(XrStrapHeld() >> h & 1);  // FP69: on the backpack's strap the game's own hand is drawn, it holds it
+            if (h == 1 && !ride) {  // FP67: of the things that can be used here, the one the hand is held out to (seen from the eye)
+                double e[3], n = 0; for (int k = 0; k < 3; ++k) { e[k] = w.palm[1][k] - g_fpEye[k]; n += e[k] * e[k]; } n = std::sqrt(n);
+                const FpRoomThing* best = nullptr; double top = 0.90; static FpRoomThing now_; static int was = 0;  // within 26 degrees
+                AcquireSRWLockShared(&g_fpRoomLock);
+                if (n > 0.25) for (const auto& q : g_fpRoomThings) if (now - q.t < 0.25) { double d[3], m = 0, s = 0; for (int k = 0; k < 3; ++k) { d[k] = q.p[k] - g_fpEye[k]; m += d[k] * d[k]; s += d[k] * e[k]; } s /= std::sqrt(m) * n + 1e-9; if (s > top) { top = s; best = &q; } }
+                if (best) now_ = *best;
+                ReleaseSRWLockShared(&g_fpRoomLock);
+                if (best) { g_fpRoomFunc = now_.func; g_fpRoomAt = now; }
+                const int is = best ? now_.func : 0; if (is != was) { static int says = 0; if (is && says++ < 200) Log("FPB hand held out to the thing with function %d, %.0f degrees beside it, %.1f m away", is, std::acos(std::min(top, 1.0)) * 57.2958, std::sqrt((now_.p[0] - g_fpEye[0]) * (now_.p[0] - g_fpEye[0]) + (now_.p[1] - g_fpEye[1]) * (now_.p[1] - g_fpEye[1]))); was = is; }
+            }
+            if (h == 1 && !ride) {  // FP66: the open right hand laid on a terminal, as Sam does it (his wrist: 0.43 m ahead of him, 1.11 m up). Only where the game offers the
+                // terminal, and only a hand that came there: one that was in the place already must leave it first.
+                static bool in_ = false, came = false; float r[3], l[3]; world({gp.px - last[0], 0, gp.pz - last[2]}, r); world(QRot(g_pose[0], {0, 0, -1}), l);
+                const float far_ = std::sqrt(r[0] * r[0] + r[1] * r[1]), ln = std::sqrt(l[0] * l[0] + l[1] * l[1]), m_ = in_ ? 0.05f : 0.0f;
+                // FP67: the same for everything else with an Access prompt (a carrier, a structure), at any height a hand gets to, the palm down or against it;
+                // and on the platform of the elevator to a private room, low down.
+                const bool front = ln < 0.3f || (r[0] * l[0] + r[1] * l[1]) > 0.5f * far_ * ln, term = now - g_fpTermAt.load() < 0.3, floor_ = now - g_fpAskAt[2].load() < 0.3; const float push = ln < 0.3f ? 0.0f : -(x[0] * l[0] + x[1] * l[1]) / ln;
+                static int laid = 0; static double laidAt = 0;
+                const int kind = laid ? laid : term ? 1 : floor_ ? 3 : now - g_fpAskAt[0].load() < 0.3 ? 2 : 0; const double age = now - laidAt;
+                const bool offered = kind && (!laid || (laid == 1 ? age < 3.5 : laid == 3 && age < 2.5 ? true : now - g_fpAskAt[laid == 3 ? 2 : 0].load() < 0.6));  // a terminal's offer goes away as soon as Sam starts, his button must stay down
+                const bool there = kind == 3 ? p[2] < 0.42f + m_ && far_ < 0.95f && x[2] > (in_ ? 0.3f : 0.5f)
+                    : kind == 2 ? far_ > 0.38f - m_ && far_ < 1.0f && front && p[2] > 0.30f - m_ && p[2] < 1.55f + m_ && std::max(x[2], push) > (in_ ? 0.4f : 0.6f)
+                    : far_ > 0.40f - m_ && far_ < 0.90f && front && p[2] > 0.95f - m_ && p[2] < 1.30f + m_ && x[2] > (in_ ? 0.3f : 0.5f);
+                if (!offered) came = false; else if (!there) came = true;
+                in_ = there; plate = offered && there && came && !g_fpTerm ? kind : 0; if (plate && !laid) laidAt = now; laid = plate;
+            }
+            if (!ride && now - g_fpAskAt[1].load() < 0.3) {  // FP67: a hand held out to the vehicle: closing it there gets on
+                // Stretched out ahead, not just closed at his side: that is how he keeps his balance.
+                float r[3], l[3]; world({gp.px - last[0], 0, gp.pz - last[2]}, r); world(QRot(g_pose[0], {0, 0, -1}), l);
+                const float far_ = std::sqrt(r[0] * r[0] + r[1] * r[1]), ln = std::sqrt(l[0] * l[0] + l[1] * l[1]), ahead = ln < 0.3f ? far_ : (r[0] * l[0] + r[1] * l[1]) / ln;
+                seat[h] = ahead > 0.42f && far_ < 1.1f && p[2] > 0.55f && p[2] < 1.70f;
+            }
+            if (ride) {  // FP66: his hands are free in a vehicle; one that closes at the handlebar or wheel, where the game's own hand is, holds on to it
+                const FpHandNow own = FpHandGet(h); float d = 0; for (int k = 0; k < 3; ++k) d += (own.off[k] - w.off[h][k]) * (own.off[k] - w.off[h][k]);
+                atBar[h] = now - own.t < 0.25 && d < 0.25f * 0.25f; w.over[h] = w.back[h] = back[h] = false; w.on[h] = !XrBarHeld(h);
+                static bool held_[2] = {}; static int says = 0; if (held_[h] == w.on[h]) { held_[h] = !w.on[h]; if (says++ < 200) Log("FPB %s hand %s the handlebar or wheel, %.0f cm from it", h ? "right" : "left", held_[h] ? "takes" : "lets go of", std::sqrt(d) * 100); }
+                continue;
+            }
+            if (h == 1 && FpAimHand(&hp)) {  // with a weapon in it: the game's own hold, turned from where the game aims to where the hand points
                 float f[3], u[3], g[3], b0[9], b1[9]; const float up[3] = {0, 0, 1};
                 world(QRot(hp, {0, 0, -1}), f); world(QRot(hp, {0, 1, 0}), u);
                 const FpHandNow own = FpHandGet(1);
                 for (int k = 0; k < 3; ++k) g[k] = float(pos[k] + F[k] * 17.0 - sam[k] - own.off[k]);
-                if (fparm::Axes(g, up, b0) && fparm::Axes(f, u, b1)) fparm::MulT(b0, b1, w.aim); else aimW = 0;
+                // FP57: Sam's own hold does not point the barrel where the game's camera aims (12-29: 20 degrees beside it, both guns, by how he stands).
+                // So the barrel itself is turned to where the hand points. Its place beside the camera's direction is eased: recoil and sway stay to be seen.
+                static float bar[6] = {}; static double barAt = 0, saidAt = 0; double gp[3]; float ga[9]; bool ok = fparm::Axes(g, up, b0);
+                if (ok && FpGunNow(gp, ga) && fparm::Dot(ga + 3, b0) > 0.5f) {
+                    const float e = now - barAt > 0.3 ? 1.0f : 1.0f - std::exp(-float(std::clamp(dt, 0.0, 0.1)) / 0.12f); barAt = now;
+                    for (int i = 0; i < 6; ++i) bar[i] += (fparm::Dot(ga + (i < 3 ? 3 : 6), b0 + (i % 3) * 3) - bar[i]) * e;
+                    float y[3], z[3]; fparm::Turn(bar, b0, y); fparm::Turn(bar + 3, b0, z); ok = fparm::Axes(y, z, b0);
+                    if (in.aim && now - saidAt > 5) { saidAt = now; Log("FPB barrel: %.0f degrees beside where the game aims, turned to the hand", std::acos(std::clamp(bar[0], -1.0f, 1.0f)) * 57.2958f); }
+                }
+                const bool to_ = fparm::Axes(f, u, b1); if (to_) { memcpy(w.bar, b1, 36); w.barOk = true; }
+                if (ok && to_) fparm::MulT(b0, b1, w.aim); else aimW = 0;
             }
         }
-        const bool aims = w.on[1] && in.aim && in.byHand && now - g_fpHeldAt[1].load() < 0.5;
+        XrSetBars(ride && g_fpArms && g_poseValid, atBar[0], atBar[1]); XrSetTouch(plate); XrSetSeat(seat[0], seat[1]); XrSetRoom(now - g_fpRoomAt.load() < 0.2 ? g_fpRoomFunc.load() : 0);
+        const bool aims = w.on[1] && !ride && now - g_fpHeldAt[1].load() < 0.5 && ((in.aim && in.byHand) || (w.barOk && (g_fpGunOut.load() || (g_fpGunKind.load() & 255) == 0x36)));  // 0x36: the sticky gun, it counts no rounds
         aimW = std::clamp(aimW + (aims ? 1.0f : -1.0f) * float(dt) * 6.0f, 0.0f, 1.0f);
         w.aimW = w.on[1] ? aimW * aimW * (3 - 2 * aimW) : 0.0f;
-        w.t = now; memcpy(w.eye, g_fpEye, 24);
+        w.t = now; w.aimed = in.aim; memcpy(w.eye, g_fpEye, 24);
         { const V3 f = g_poseValid ? QRot(g_pose[0], {0, 0, -1}) : V3{0, 0, -1}; for (int k = 0; k < 3; ++k) w.look[k] = ax[k] * f.x + ax[6 + k] * f.y - ax[3 + k] * f.z; }
         AcquireSRWLockExclusive(&g_fpHeadLock); g_fpHandsWant = w; ReleaseSRWLockExclusive(&g_fpHeadLock);
+        float c[4][3], cuff[3], grown = 0;
+        if (g_heldLook && g_poseValid && XrMenuPanel(c, cuff, &grown)) {  // FP64: the light from the wrist to the menu
+            const auto world = [&](const float* v, double* o) { const float x = v[0] - g_fpNeck.ox, y = v[1] - g_fpNeck.oy, z = v[2] - g_fpNeck.oz; for (int k = 0; k < 3; ++k) o[k] = g_fpEye[k] + ax[k] * x + ax[6 + k] * y - ax[3 + k] * z; };
+            double from[3], to[4][3]; world(cuff, from); for (int i = 0; i < 4; ++i) world(c[i], to[i]); FpMenuLight(from, to, grown);
+        }
     }
     { static bool was_ = false; static int n = 0; if (hang != was_) { was_ = hang; if (n++ < 60) Log("FPB first person %s a zipline (or something else Sam hangs on)", hang ? "on" : "off"); } }
     static double apart = 0;  // the body as drawn against the place the view is taken from
-    if (ride && useHead) { double d = 0; for (int k = 0; k < 3; ++k) { const double x = head.at[k] - sam[k] - head.off[k]; d += x * x; } apart = std::max(apart, std::sqrt(d)); }
+    if (ride && useHead) { double d = 0; for (int k = 0; k < 3; ++k) { const double x = head.at[k] - sam[k] - head.off[k]; d += x * x; } apart = std::max(apart, std::sqrt(d));
+        static double till = 0, at = 0; static int n = 0; if (XrFunc() & 12) till = now + 2.0;
+        if (now < till && now - at > 0.09 && n < 400) { at = now; ++n; Log("RIDE %s%s, %.1f m/s, height %.2f, slope %.0f, %.1f cm apart", XrFunc() & 4 ? "boost" : "", XrFunc() & 8 ? "jump" : "", double(g_fpSpeed), sam[2], g_fpTilt.pitch * 57.2958f, std::sqrt(d) * 100); } }
     if (now - g_fpLogAt > 5.0) {
         if (ride) { Log("FPB riding: %.1f m/s, vehicle faces %.0f, Sam %.0f, view %.0f, body and view at most %.1f cm apart, slope %.0f lean %.0f degrees, head %.2f above his place", double(g_fpSpeed), vehYaw * 57.2958f, seat.yaw * 57.2958f, g_fpT.viewYaw * 57.2958f, apart * 100, g_fpTilt.pitch * 57.2958f, g_fpTilt.roll * 57.2958f, head.off[2]); apart = 0; }
         g_fpLogAt = now;
@@ -1219,6 +1544,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
             float gap[2] = {-1, -1}; AcquireSRWLockShared(&g_fpHeadLock);
             for (int h = 0; h < 2; ++h) if (g_fpHands[h].moved && g_fpHandsWant.on[h]) { float d = 0; for (int k = 0; k < 3; ++k) d += (g_fpHands[h].to[k] - g_fpHandsWant.off[h][k]) * (g_fpHands[h].to[k] - g_fpHandsWant.off[h][k]); gap[h] = std::sqrt(d) * 100; }
             ReleaseSRWLockShared(&g_fpHeadLock);
+            if (const uint32_t gn = c_fpGunN.exchange(0)) Log("FPB gun: drawn %.2f degrees from where the hand points, at most %.2f, that hand was %.0f ms old, %u times", c_fpGunOff.exchange(0) / 100.0 / gn, c_fpGunMax.exchange(0) / 100.0, c_fpGunAge.exchange(0) / 10.0 / gn, gn);
             Log("FPB arms: %u moves, left %.0f%% %.1f cm off your hand, right %.0f%% %.1f cm (-1: the game's), pieces moved %u (%u of them with the arm of the frame before), things without a model %u, aiming hold %.1f", c_fpArms.exchange(0), g_fpArmW[0] * 100, gap[0], g_fpArmW[1] * 100, gap[1], c_fpHeldMoves.exchange(0), c_fpHeldLate.exchange(0), c_fpRepMoves.exchange(0), g_fpHandsWant.aimW);
         }
         Log("FPB body: legs %.0f, chest %.0f, you look %.0f; turned %u times, %u things carried along, tipping %.0f degrees", head.yaw * 57.2958f, FpWrap(head.yaw + FpWrap(g_fpTwist.at - head.yaw) * g_fpTwist.Weight()) * 57.2958f, g_fpT.gazeYaw * 57.2958f, c_fpTurned.exchange(0), c_fpAlong.exchange(0), g_fpTip.load() * 57.2958f);
@@ -1243,6 +1569,7 @@ static void FpApply(uint8_t* copy) {
 
 // ---- the pad: x right, y up, -1..1. Notes the player's sticks and changes what the game gets. False: nothing to change.
 static bool FpPad(bool blocked, bool trigger, bool dpad, float& lx, float& ly, float& rx, float& ry) {
+    if (g_heldLook) { g_fpPadL = 0; g_fpPadRx = 0; g_fpPadBits = 0; g_fpPadAt = GetTickCount64(); return false; }  // FP65: the menu's, as they are
     g_fpPadL = blocked ? 0.0f : std::sqrt(lx * lx + ly * ly); if (lx * lx + ly * ly > 0.02f) g_fpPadDir = std::atan2(lx, ly);
     g_fpPadRx = blocked ? 0.0f : rx;
     g_fpPadBits = blocked ? 0u : (trigger ? 1u : 0u) | (dpad ? 2u : 0u);
@@ -1250,7 +1577,9 @@ static bool FpPad(bool blocked, bool trigger, bool dpad, float& lx, float& ly, f
     if (blocked || GetTickCount64() - g_fpViewAt.load() > 250) return false;
     const float off = g_fpPadOffset.load(), corr = g_fpPadCorr.load();
     bool changed = false;
-    if (std::fabs(off) > 0.005f && lx * lx + ly * ly > 0.0064f) { FpRotateStick(off, lx, ly); changed = true; }
+    int way = 0; bool raw = false;
+    if (XrClimb(&way, &raw)) { lx = 0; ly = float(way); if (!raw && way) FpRotateStick(g_fpPadSam.load(), lx, ly); changed = true; }  // a hand holds a ladder or rope
+    else if (std::fabs(off) > 0.005f && lx * lx + ly * ly > 0.0064f) { FpRotateStick(off, lx, ly); changed = true; }
     if (dpad) { if (changed) ++c_fpPad; return changed; }  // a wheel is open: the right stick picks from it, all of it is the player's (FP37 took up and down away)
     if (corr != 0) { rx = std::clamp(rx + corr, -1.0f, 1.0f); changed = true; }
     const float up = g_fpPadPitch.load();  // up and down come from the head only

@@ -253,10 +253,13 @@ bool XrInit(const wchar_t* dir, const wchar_t* /*ini*/) {
 }
 
 // ---- head pose, recenter ----
+static bool HandNow(XrSpace space, XrPosef* out);  // below, after vrpad_xr.inc
 struct PoseRec {
     uint64_t serial;
     XrSpace space;
     XrView views[2];
+    XrPosef hand;   // the right hand's grip at that moment (FP39)
+    bool handOk;
 };
 static const int kPoses = 32;
 static PoseRec g_poses[kPoses];
@@ -320,6 +323,21 @@ void XrSetSymmetricView(bool on) { g_symmetricView = on; }
 // the held picture goes to the runtime with the pose it was drawn with, so the room stays put instead of following the head.
 static std::atomic<bool> g_holdOn{false};
 static PoseRec g_held;
+static std::atomic<bool> g_holdLook{false};
+static std::atomic<double> g_holdLookAt{0};
+void XrHoldLook(bool on) { if (on && !g_holdLook.load()) g_holdLookAt = NowUs() / 1e6; g_holdLook = on; }
+bool XrHeldFacing(float* yaw, float* x, float* z) {  // where the head was and faced when the held menu opened: its panel hangs there
+    std::lock_guard<std::mutex> l(g_poseLock); if (!g_holdOn.load() || !g_held.serial) return false;
+    const XrVector3f a = g_held.views[0].pose.position, b = g_held.views[1].pose.position; *yaw = YawOf(g_held.views[0].pose.orientation); *x = (a.x + b.x) * 0.5f; *z = (a.z + b.z) * 0.5f; return true;
+}
+static std::atomic<int> g_menuCuff{1};
+void XrSetMenuCuff(int on) { g_menuCuff = on; }
+static struct { bool ok = false; float c[4][3], cuff[3], grown; double t; } g_menuAt;  // under g_poseLock
+bool XrMenuPanel(float corner[4][3], float cuff[3], float* grown) {
+    std::lock_guard<std::mutex> l(g_poseLock);
+    if (!g_menuAt.ok || !g_holdLook.load() || !g_menuCuff.load() || NowUs() / 1e6 - g_menuAt.t > 0.1) return false;
+    memcpy(corner, g_menuAt.c, sizeof g_menuAt.c); memcpy(cuff, g_menuAt.cuff, 12); *grown = g_menuAt.grown; return true;
+}
 bool XrHoldPose(bool on, uint64_t serial) {
     std::lock_guard<std::mutex> l(g_poseLock);
     if (!on) { g_holdOn = false; return true; }
@@ -393,12 +411,25 @@ static bool HeldMenuPanel(XrCompositionLayerQuad* q) {
     } else {
         q->size = {2.4f, 2.4f * 9.0f / 16.0f};
     }
+    g_menuAt.ok = false;
+    if (g_holdLook.load() && g_menuCuff.load()) {  // FP64: as large to the eye as before, but near, and it grows out of the projector on Sam's right wrist
+        const float mid[3] = {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f}, near_ = 0.55f; XrEyePose g{};
+        XrPosef& p = q->pose; p.position = {mid[0] + off.x * near_, mid[1] + off.y * near_ - 0.04f, mid[2] + off.z * near_}; q->size.width *= near_; q->size.height *= near_;
+        if (XrHand(1, &g, true)) {
+            const XrQuaternionf h{g.qx, g.qy, g.qz, g.qw}; const XrVector3f o = QRot(h, {0.045f, 0.06f, 0.055f}); const float cuff[3] = {g.px + o.x, g.py + o.y, g.pz + o.z};
+            const float x = float(std::clamp((NowUs() / 1e6 - g_holdLookAt.load()) / 0.35, 0.0, 1.0)), e = 1 - (1 - x) * (1 - x) * (1 - x);
+            p.position = {cuff[0] + (p.position.x - cuff[0]) * e, cuff[1] + (p.position.y - cuff[1]) * e, cuff[2] + (p.position.z - cuff[2]) * e};
+            q->size.width *= std::max(e, 0.04f); q->size.height *= std::max(e, 0.04f);
+            for (int i = 0; i < 4; ++i) { const XrVector3f c = QRot(yq, {(i & 1 ? 0.5f : -0.5f) * q->size.width, (i & 2 ? 0.5f : -0.5f) * q->size.height, 0}); g_menuAt.c[i][0] = p.position.x + c.x; g_menuAt.c[i][1] = p.position.y + c.y; g_menuAt.c[i][2] = p.position.z + c.z; }
+            memcpy(g_menuAt.cuff, cuff, 12); g_menuAt.grown = e; g_menuAt.t = NowUs() / 1e6; g_menuAt.ok = true;
+        }
+    }
     return true;
 }
 bool XrLocate(XrEyePose out[2], uint64_t* serial) {
     XrSpace space = CurSpace();
     XrView v[2];
-    const bool held = g_holdOn.load();
+    const bool held = g_holdOn.load() && !g_holdLook.load();
     if (held) {
         std::lock_guard<std::mutex> l(g_poseLock);
         space = g_held.space;
@@ -422,6 +453,7 @@ bool XrLocate(XrEyePose out[2], uint64_t* serial) {
                   v[e].pose.position.x, v[e].pose.position.y, v[e].pose.position.z,
                   tanf(v[e].fov.angleLeft), tanf(v[e].fov.angleRight), tanf(v[e].fov.angleUp), tanf(v[e].fov.angleDown)};
     }
+    XrPosef hand{}; const bool handOk = !held && HandNow(space, &hand);
     std::lock_guard<std::mutex> l(g_poseLock);
     ++g_poseSerial;
     PoseRec& p = g_poses[g_poseSerial % kPoses];
@@ -429,6 +461,8 @@ bool XrLocate(XrEyePose out[2], uint64_t* serial) {
     p.space = space;
     p.views[0] = v[0];
     p.views[1] = v[1];
+    p.hand = hand;
+    p.handOk = handOk;
     *serial = g_poseSerial;
     return true;
 }
@@ -459,15 +493,27 @@ void XrRecenter(const char* why) {
     Log("RECENTER (%s): head at %.3f %.3f %.3f, yaw %.1f degrees", why, c.x, c.y, c.z, yaw * 57.2958f);
 }
 
+static bool HeadIn(XrSpace space, XrTime t, XrVector3f* pos, XrQuaternionf* q);  // below
 #include "vrpad_xr.inc"
+#include "wrist.h"
+static bool HandNow(XrSpace space, XrPosef* out) {
+    XrEyePose h;
+    if (space != CurSpace() || !XrHand(g_padDs2.load() ? 0 : 1, &h, true)) return false;  // the left wrist with the Death Stranding 2 controls
+    *out = {{h.qx, h.qy, h.qz, h.qw}, {h.px, h.py, h.pz}};
+    return true;
+}
+static std::atomic<bool> g_wristOn{false};
+static std::atomic<float> g_wristSize{0.11f}, g_wristBack{0.13f}, g_wristOff{0.06f};
+void XrSetWrist(bool on, float size, float back, float off) { g_wristOn = on; g_wristSize = size; g_wristBack = back; g_wristOff = off; }
 
 // ---- HUD and menu placement ----
 static std::atomic<int> g_hudMode{0};
 static std::atomic<float> g_hudW{1.6f}, g_hudX{0}, g_hudY{-0.1f}, g_hudD{1.8f};
 static std::atomic<float> g_menuW{1.1f}, g_menuX{0}, g_menuY{-0.1f}, g_menuD{1.4f};
 static std::atomic<bool> g_hudPremul{true};
-void XrSetHud(int mode, float width, float x, float y, float distance) {
-    g_hudMode = mode; g_hudW = width; g_hudX = x; g_hudY = y; g_hudD = distance;
+static std::atomic<bool> g_hudLow{false}; static std::atomic<float> g_hudLowX{0}, g_hudLowY{0}; static XrCompositionLayerQuad g_hudLowQuad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+void XrSetHud(int mode, float width, float x, float y, float distance, bool low, float lowX, float lowY) {
+    g_hudMode = mode; g_hudW = width; g_hudX = x; g_hudY = y; g_hudD = distance; g_hudLowX = lowX; g_hudLowY = lowY; g_hudLow = low;
 }
 void XrGetHud(int* mode, float* width, float* x, float* y, float* distance) {
     *mode = g_hudMode; *width = g_hudW; *x = g_hudX; *y = g_hudY; *distance = g_hudD;
@@ -523,8 +569,16 @@ static const int kBlitDescPerSlot = 6;  // scene SRV, UI SRV, eye 0 UAV, eye 1 U
 static const char kBlitHlsl[] = R"(
 cbuffer C : register(b0) { float4 srcRect; float4 sizes; uint4 misc; };
 Texture2D src : register(t0);
+Texture2D ui : register(t1);
 RWTexture2D<float4> dst : register(u0);
 SamplerState lin : register(s0);
+// FP74: the game fades to black in its UI, which here is a panel in the room: the world stayed bright behind it, with what the fade is there to hide.
+// misc.z bit 1: the UI covers much; the 14 bits above it its first column, the upper 16 its last. 25 places of it: how black they are together.
+float Black() {
+    float w = 0, h = 0, n = 0; ui.GetDimensions(w, h); float x0 = (misc.z >> 2) & 0x3fff, x1 = misc.z >> 16;
+    for (uint i = 0; i < 25; ++i) { float4 c = saturate(ui.Load(int3(x0 + (x1 - x0) * (i % 5 + 0.5) / 5, h * (i / 5 + 0.5) / 5, 0))); n += c.a * saturate(1 - 20 * (max(c.r, max(c.g, c.b)) - 0.02)); }
+    return saturate((n / 25 - 0.6) / 0.3);
+}
 float3 ToSrgb(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(abs(c), 1.0 / 2.4) - 0.055; }
 [numthreads(8, 8, 1)]
 void Main(uint3 id : SV_DispatchThreadID) {
@@ -532,7 +586,8 @@ void Main(uint3 id : SV_DispatchThreadID) {
     float2 p = srcRect.xy + (id.xy + 0.5) * srcRect.zw / sizes.zw;
     float4 c = src.SampleLevel(lin, p * sizes.xy, 0);
     if (misc.w) c.rgb = ToSrgb(saturate(c.rgb));
-    if (misc.z) c.a = 1;
+    if (misc.z & 2) c.rgb *= 1 - Black();
+    if (misc.z & 1) c.a = 1;
     if (misc.x && id.y < 16 && id.x < 16 * 20) {
         uint bit = id.x / 16;
         c = ((misc.y >> bit) & 1) ? float4(1, 1, 1, 1) : float4(0, 0, 0, 1);
@@ -554,10 +609,11 @@ Texture2D src : register(t0);
 RWBuffer<uint> outb : register(u0);
 groupshared uint gc[64];
 groupshared uint gd[64];
+groupshared uint gk[64];  // FP74: of the points with content, the solid black ones
 [numthreads(64, 1, 1)]
 void Main(uint3 t : SV_GroupThreadID) {
     uint w = misc.x, h = misc.y, half = w / 2;
-    uint c = 0, d = 0;
+    uint c = 0, d = 0, k = 0;
     for (uint i = t.x; i < 128 * 64; i += 64) {
         uint gx = i % 128, gy = i / 128;
         uint x = (gx * 2 + 1) * half / 256, y = (gy * 2 + 1) * h / 128;
@@ -567,17 +623,19 @@ void Main(uint3 t : SV_GroupThreadID) {
         a = saturate(a); b = saturate(b);
         if ((misc.w > 0 ? b.a : max(a.a, b.a)) > 0.06) {
             ++c;
+            if (a.a > 0.9 && max(a.r, max(a.g, a.b)) < 0.04) ++k;
             float3 dc = abs(a.rgb * a.a - b.rgb * b.a);
             if (abs(a.a - b.a) > 0.25 || max(dc.r, max(dc.g, dc.b)) > 0.25) ++d;
         }
     }
     gc[t.x] = c;
     gd[t.x] = d;
+    gk[t.x] = k;
     GroupMemoryBarrierWithGroupSync();
     if (t.x == 0) {
-        uint sc = 0, sd = 0;
-        for (uint k = 0; k < 64; ++k) { sc += gc[k]; sd += gd[k]; }
-        outb[0] = sc; outb[1] = sd; outb[2] = misc.z; outb[3] = misc.w;
+        uint sc = 0, sd = 0, sk = 0;
+        for (uint j = 0; j < 64; ++j) { sc += gc[j]; sd += gd[j]; sk += gk[j]; }
+        outb[0] = sc | sk << 16; outb[1] = sd; outb[2] = misc.z; outb[3] = misc.w;
     }
 }
 )";
@@ -585,6 +643,7 @@ static ID3D12PipelineState* g_layoutPso;
 static std::atomic<int> g_layoutProbe{1};                  // 0 off, else on (the game side decides what to do with it)
 static std::atomic<uint64_t> g_layoutResult{0};            // content | diff << 16 | frame tag << 32, newest read back
 static std::atomic<uint64_t> g_layoutReads{0};
+static std::atomic<bool> g_uiBlack{false};                 // FP74: the game has faded to black: no lines by the mod in it
 void XrSetUiLayoutProbe(int on) { g_layoutProbe = on; }
 static std::atomic<uint32_t> g_marksOver{0};               // build 296: see XrMarksOver
 static std::atomic<uint64_t> g_marksOverReads{0};
@@ -636,12 +695,13 @@ static bool BlitSetup() {
         Log("XR copy pass: no shader compiler");
         return false;
     }
-    D3D12_DESCRIPTOR_RANGE srv{}, uav{};
+    D3D12_DESCRIPTOR_RANGE srv{}, uav{}, srv1{};
     srv.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srv.NumDescriptors = 1;
     uav.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
     uav.NumDescriptors = 1;
-    D3D12_ROOT_PARAMETER params[3]{};
+    srv1 = srv; srv1.BaseShaderRegister = 1;
+    D3D12_ROOT_PARAMETER params[4]{};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.Num32BitValues = 12;
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -650,12 +710,13 @@ static bool BlitSetup() {
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[2].DescriptorTable.NumDescriptorRanges = 1;
     params[2].DescriptorTable.pDescriptorRanges = &uav;
+    params[3] = params[1]; params[3].DescriptorTable.pDescriptorRanges = &srv1;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
     D3D12_ROOT_SIGNATURE_DESC rs{};
-    rs.NumParameters = 3;
+    rs.NumParameters = 4;
     rs.pParameters = params;
     rs.NumStaticSamplers = 1;
     rs.pStaticSamplers = &sampler;
@@ -784,6 +845,7 @@ static std::atomic<uint64_t> g_lastSceneLog{0};
 #include "rebuild_xr.inc"
 #include "markers_xr.inc"
 #include "fp_lines_xr.inc"
+#include "bt_mask_xr.inc"
 
 // Alternate eye: each eye's last drawn picture and its pose serial (game queue only).
 static ID3D12Resource* g_heldEyeTex[2] = {};
@@ -815,8 +877,9 @@ bool XrSubmitFrame(ID3D12Resource* scene, uint32_t sceneState, const int rect[4]
         void* p = nullptr;
         if (SUCCEEDED(s.layoutRb->Map(0, &rr, &p)) && p) {
             const uint32_t* v = static_cast<const uint32_t*>(p);
+            g_uiBlack = (v[0] & 0xffff) > 3000 && (v[0] >> 16) * 20 > (v[0] & 0xffff) * 17;
             if (v[3]) { g_marksOver = v[1]; ++g_marksOverReads; } else {
-            g_layoutResult = static_cast<uint64_t>(std::min<uint32_t>(v[0], 0xffff)) | (static_cast<uint64_t>(std::min<uint32_t>(v[1], 0xffff)) << 16) |
+            g_layoutResult = static_cast<uint64_t>(v[0] & 0xffff) | (static_cast<uint64_t>(std::min<uint32_t>(v[1], 0xffff)) << 16) |
                              (static_cast<uint64_t>(v[2]) << 32);
             ++g_layoutReads;
             }
@@ -903,6 +966,9 @@ bool XrSubmitFrame(ID3D12Resource* scene, uint32_t sceneState, const int rect[4]
     l->SetPipelineState(g_blitPso);
     const float halfW = (rect[2] - rect[0]) * (mono ? 1.0f : 0.5f), hh = static_cast<float>(rect[3] - rect[1]);
     const bool alt = !screen && !mono && (altEye == 0 || altEye == 1);
+    const bool dark = doUi && !screen && (g_layoutResult.load() & 0xffff) > 3000 && uiX0 + uiSrcW < 0x10000;  // of 8192 places of the UI, some frames ago
+    { static bool was = false; static int says = 0; if (dark != was && says++ < 60) Log("XR the UI covers %s", dark ? "much of the view: watched for the game's fade to black" : "little again"); was = dark; }
+    l->SetComputeRootDescriptorTable(3, GpuDesc(base + (doUi ? 1 : 0)));
     for (int e = 0; e < (screen ? 0 : 2); ++e) {
         if (alt && e != altEye) continue;
         struct { float rect[4], sizes[4]; uint32_t misc[4]; } c{};
@@ -916,7 +982,7 @@ bool XrSubmitFrame(ID3D12Resource* scene, uint32_t sceneState, const int rect[4]
         c.sizes[3] = static_cast<float>(g_eyeH);
         c.misc[0] = g_stamp.load() ? 1 : 0;
         c.misc[1] = static_cast<uint32_t>(serial);
-        c.misc[2] = 1;
+        c.misc[2] = 1 | (dark ? 2u | static_cast<uint32_t>(uiX0 & 0x3fff) << 2 | static_cast<uint32_t>(uiX0 + uiSrcW) << 16 : 0u);
         c.misc[3] = srgb ? 1 : 0;
         l->SetComputeRoot32BitConstants(0, 12, &c, 0);
         l->SetComputeRootDescriptorTable(1, GpuDesc(base + 0));
@@ -983,7 +1049,7 @@ bool XrSubmitFrame(ID3D12Resource* scene, uint32_t sceneState, const int rect[4]
         ++c_altFrames;
     } else g_heldSerial[0] = g_heldSerial[1] = 0;
     if (!screen && !mono && !alt) rbx::Run(l, pick, s.eye, g_eyeW, g_eyeH, serial, altEye);
-    if (lines && (lines->n || lines->gun.on || lines->nRing || lines->nBeam) && !screen && !mono && !alt) lnx::Run(l, pick, s.eye, g_eyeW, g_eyeH, *lines);
+    if (lines && (lines->n || lines->gun.on || lines->sight.on || lines->nRing || lines->nBeam) && !g_uiBlack.load() && !screen && !mono && !alt) lnx::Run(l, pick, s.eye, g_eyeW, g_eyeH, *lines);
     if (marks && !screen && !mono && doUi) {  // build 295 lab: marker icons, last, over the finished (or rebuilt) eyes
         const bool eyeOk[2] = {s.serialEye[0] == serial, s.serialEye[1] == serial};
         D3D12_SHADER_RESOURCE_VIEW_DESC msv = sv;
@@ -1022,7 +1088,7 @@ struct UiChain {
     std::vector<XrSwapchainImageD3D12KHR> images;
     int w = 0, h = 0;
 };
-static UiChain g_hudChain, g_menuChain, g_screenChain;
+static UiChain g_hudChain, g_menuChain, g_screenChain, g_wristChain;
 static const int kXrRing = 3;
 static ID3D12CommandAllocator* g_xrAlloc[kXrRing];
 static ID3D12GraphicsCommandList* g_xrList[kXrRing];
@@ -1300,8 +1366,88 @@ static bool EdgeMasks(ID3D12GraphicsCommandList* l, const XrCompositionLayerQuad
     return true;
 }
 
+// FP39: the wrist parts of the HUD picture into their own picture, side by side, and out of the panel's (dst). False: nothing done.
+static wrist::Pick g_wristPick;
+static PoseRec g_wristPose;
+static int g_wristW, g_wristH;
+static bool g_wristHave;
+static std::atomic<int> g_wristAmmo{-1}, g_wristFull{0};
+static int PadRounds() { return g_wristAmmo.load(); }
+void XrSetAmmo(int rounds, int full) { g_wristFull = full; g_wristAmmo = rounds; }
+static bool WristCopy(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src, int uiW, int uiH) {
+    static ID3D12DescriptorHeap* heap = nullptr;
+    const wrist::Box a = wrist::Part(0, uiW, uiH), b = wrist::Part(1, uiW, uiH);
+    const int row = wrist::RowPx(a.y1 - a.y0), w = a.x1 - a.x0 + b.x1 - b.x0, h = a.y1 - a.y0 + row;
+    if (w < 8 || h < 8 || !EnsureChain(g_wristChain, w, h, 640, 800)) return false;
+    if (!heap) {
+        D3D12_DESCRIPTOR_HEAP_DESC hd{};
+        hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        hd.NumDescriptors = 2;
+        if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) { heap = nullptr; return false; }
+    }
+    ID3D12Resource* to = Acquire(g_wristChain.chain, g_wristChain.images);
+    if (!to) return false;
+    Barrier(l, to, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST);
+    int x = 0;
+    for (const wrist::Box& p : {a, b}) {
+        D3D12_TEXTURE_COPY_LOCATION d{}, s{};
+        d.pResource = to;
+        d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        s.pResource = src;
+        s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        const D3D12_BOX box = {UINT(p.x0), UINT(p.y0), 0, UINT(p.x1), UINT(p.y1), 1};
+        l->CopyTextureRegion(&d, UINT(x), UINT(row), 0, &s, &box);
+        x += p.x1 - p.x0;
+    }
+    Barrier(l, to, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    D3D12_RENDER_TARGET_VIEW_DESC rv{};
+    rv.Format = static_cast<DXGI_FORMAT>(g_format);
+    rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rt = heap->GetCPUDescriptorHandleForHeapStart();
+    {   // the rounds in the weapon, in the row on top
+        D3D12_CPU_DESCRIPTOR_HANDLE mine = rt; mine.ptr += g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        g_dev->CreateRenderTargetView(to, &rv, mine);
+        const float clear[4] = {}; const D3D12_RECT top = {0, 0, w, row}; l->ClearRenderTargetView(mine, clear, 1, &top);
+        const int n = g_wristAmmo.load(), full = g_wristFull.load();
+        wrist::Box s[28]; const int k = wrist::Digits(n, a.x1 - a.x0, row, 16.0f * uiH / (9.0f * uiW), s, 28);
+        D3D12_RECT bar[28]; for (int i = 0; i < k; ++i) bar[i] = {s[i].x0, s[i].y0, s[i].x1, s[i].y1};
+        static const float kInk[3][4] = {{0.45f, 0.90f, 0.90f, 1}, {1.0f, 0.50f, 0.10f, 1}, {1.0f, 0.12f, 0.08f, 1}};  // the HUD's own blue-green; a quarter left; empty
+        if (k) l->ClearRenderTargetView(mine, kInk[n == 0 ? 2 : n * 4 <= full ? 1 : 0], UINT(k), bar);
+    }
+    PanelMirror(l, kPanelWrist, to, g_wristChain.w, g_wristChain.h);
+    g_dev->CreateRenderTargetView(dst, &rv, rt);
+    const float none[4] = {};
+    const D3D12_RECT cut[2] = {{a.x0, a.y0, a.x1, a.y1}, {b.x0, b.y0, b.x1, b.y1}};
+    l->ClearRenderTargetView(rt, none, 2, cut);
+    g_wristW = w;
+    g_wristH = h;
+    return true;
+}
+static bool WristQuad(XrCompositionLayerQuad* q) {
+    const PoseRec& p = g_wristPose;
+    const XrPosef &a = p.views[0].pose, &b = p.views[1].pose;
+    const float eye[3] = {(a.position.x + b.position.x) * 0.5f, (a.position.y + b.position.y) * 0.5f, (a.position.z + b.position.z) * 0.5f};
+    const float eq[4] = {a.orientation.x, a.orientation.y, a.orientation.z, a.orientation.w}, hq[4] = {p.hand.orientation.x, p.hand.orientation.y, p.hand.orientation.z, p.hand.orientation.w};
+    const float hp[3] = {p.hand.position.x, p.hand.position.y, p.hand.position.z};
+    const wrist::Place o = wrist::Put(hp, hq, eye, eq, g_wristSize.load(), g_wristBack.load(), g_wristOff.load(), g_padDs2.load());
+    const bool was = g_wristPick.shown, now = g_wristPick.Shown(o.facing);
+    static int says = 0;
+    if (now != was && says++ < 40) Log("WRIST picture %s (facing %.2f), %.2f m from the eyes", now ? "shown" : "turned away", o.facing, std::sqrt((o.p[0] - eye[0]) * (o.p[0] - eye[0]) + (o.p[1] - eye[1]) * (o.p[1] - eye[1]) + (o.p[2] - eye[2]) * (o.p[2] - eye[2])));
+    if (!now) return false;
+    *q = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    q->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | (g_hudPremul.load() ? 0 : XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
+    q->space = p.space;
+    q->eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    q->subImage.swapchain = g_wristChain.chain;
+    q->subImage.imageRect.extent = {g_wristW, g_wristH};
+    q->pose = {{o.q[0], o.q[1], o.q[2], o.q[3]}, {o.p[0], o.p[1], o.p[2]}};
+    q->size = {o.w, o.h};
+    return true;
+}
+
 // HUD quad pose: Fixed in the recentered room, or Follows head (held in front of the face).
-static bool HudPose(const PoseRec& p, XrTime t, XrCompositionLayerQuad* q, int uiW, int uiH) {
+static bool HudPose(const PoseRec& p, XrTime t, XrCompositionLayerQuad* q, int uiW, int uiH, XrCompositionLayerQuad* low, bool* haveLow) {
+    *haveLow = false;
     const int mode = g_hudMode.load();
     if (mode == 2) return false;
     const float x = g_hudX.load(), y = g_hudY.load(), d = g_hudD.load(), w = g_hudW.load();
@@ -1324,6 +1470,14 @@ static bool HudPose(const PoseRec& p, XrTime t, XrCompositionLayerQuad* q, int u
     // (Steve, 2026-11-23: at the picture's own aspect the HUD looked squashed sideways).
     (void)uiH; (void)uiW;
     q->size = {w, w * 9.0f / 16.0f};
+    const int cut = uiH * 78 / 100;  // aiming with the hand: the dot is where the hand points, the subtitles below stay before the face
+    if (mode == 1 && g_hudLow.load() && cut > 0) {
+        const float h = q->size.height, part = float(cut) / uiH; const XrQuaternionf hq = q->pose.orientation; const XrVector3f at = q->pose.position;
+        *low = *q; const XrVector3f up = QRot(hq, {0, h * (1 - part) / 2, 0}), dn = QRot(hq, {g_hudLowX.load() - x, g_hudLowY.load() - y - h * part / 2, 0});
+        q->subImage.imageRect.extent.height = cut; q->size.height = h * part; q->pose.position = {at.x + up.x, at.y + up.y, at.z + up.z};
+        low->subImage.imageRect.offset.y += cut; low->subImage.imageRect.extent.height = uiH - cut; low->size.height = h * (1 - part); low->pose.position = {at.x + dn.x, at.y + dn.y, at.z + dn.z};
+        *haveLow = true;
+    }
     return true;
 }
 
@@ -1553,7 +1707,7 @@ static XrCompositionLayerQuad g_screenQuad;
 static bool g_screenShown;
 static int g_screenW = 1, g_screenH = 1;
 static XrCompositionLayerProjection g_proj;
-static XrCompositionLayerQuad g_hudQuad, g_menuQuad;
+static XrCompositionLayerQuad g_hudQuad, g_menuQuad, g_wristQuad;
 static bool g_haveSent;
 static int g_sentUiW, g_sentUiH;
 
@@ -1645,7 +1799,7 @@ static DWORD WINAPI XrWorker(void*) {
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
         ei.displayTime = fs.predictedDisplayTime;
         ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-        const XrCompositionLayerBaseHeader* layers[6];
+        const XrCompositionLayerBaseHeader* layers[8];
         uint32_t layerCount = 0;
         const uint64_t c0 = NowUs();
         // The newest finished slot.
@@ -1692,7 +1846,7 @@ static DWORD WINAPI XrWorker(void*) {
             }
             alloc->Reset();
             l->Reset(alloc, nullptr);
-            bool eyeAcq = false, hudAcq = false, menuAcq = false;
+            bool eyeAcq = false, hudAcq = false, menuAcq = false, wristAcq = false;
             bool screenAcq = false;
             if (fresh && g_slots[pick].screen) {
                 // Title, menus, loading: the game's own picture on a flat screen fixed in the room.
@@ -1734,6 +1888,18 @@ static DWORD WINAPI XrWorker(void*) {
                     ID3D12Resource* dst = Acquire(g_hudChain.chain, g_hudChain.images);
                     if (dst) {
                         CopyInto(l, dst, s.ui);
+                        {   // some of it on the wrist instead (FP39)
+                            VrPad pad;
+                            const bool want = g_wristOn.load() && g_hudMode.load() != 2 && !(g_holdOn.load() && g_heldPanel.load());
+                            const bool on = g_wristPick.Step(NowUs() / 1e6, want, pose.handOk, XrPad(&pad) && (pad.buttons & 0x0F));
+                            const PoseRec last = g_wristPose;
+                            if (pose.handOk) g_wristPose = pose;
+                            else { g_wristPose = pose; g_wristPose.hand = last.hand; }  // not seen for a moment: where it was
+                            const bool had = g_wristHave;
+                            g_wristHave = wristAcq = on && WristCopy(l, dst, s.ui, s.uiW, s.uiH);
+                            static int says = 0;
+                            if (g_wristHave != had && says++ < 40) Log("WRIST HUD parts %s (HUD picture %dx%d)", g_wristHave ? "on the wrist" : "back ahead", s.uiW, s.uiH);
+                        }
                         PanelMirror(l, kPanelHud, dst, g_hudChain.w, g_hudChain.h);
                         hudAcq = true;
                         hudFilled = true;
@@ -1784,7 +1950,7 @@ static DWORD WINAPI XrWorker(void*) {
                 layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_proj);
             }
             // HUD.
-            bool haveHud = false;
+            bool haveHud = false, haveLow = false;
             if (hudFilled && !g_screenShown) {
                 g_hudQuad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
                 g_hudQuad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | (g_hudPremul.load() ? 0 : XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
@@ -1794,18 +1960,21 @@ static DWORD WINAPI XrWorker(void*) {
                 PoseRec cur{};
                 cur.space = g_proj.space;
                 cur.views[0].pose = g_pv[0].pose;
-                haveHud = HudPose(cur, fs.predictedDisplayTime, &g_hudQuad, g_sentUiW, g_sentUiH);
-                if (g_holdOn.load() && g_heldPanel.load()) haveHud = HeldMenuPanel(&g_hudQuad);
+                haveHud = HudPose(cur, fs.predictedDisplayTime, &g_hudQuad, g_sentUiW, g_sentUiH, &g_hudLowQuad, &haveLow);
+                if (g_holdOn.load() && g_heldPanel.load()) { if (haveLow) { g_hudQuad.subImage.imageRect.extent = {g_sentUiW, g_sentUiH}; haveLow = false; } haveHud = HeldMenuPanel(&g_hudQuad); }
             }
+            const bool haveWrist = haveHud && g_wristHave && !g_screenShown && g_wristPose.space == g_proj.space && !(g_holdOn.load() && g_heldPanel.load()) && WristQuad(&g_wristQuad);
             const bool haveMenu = MenuRecord(l, &g_menuQuad, fs.predictedDisplayTime, &menuAcq);
             bool maskAcq = false, haveMasks = false;
             if (haveScreen && !worldBehind) haveMasks = EdgeMasks(l, g_screenQuad, fs.predictedDisplayTime, &maskAcq);
-            else if (!worldBehind && haveHud && g_holdOn.load() && g_heldPanel.load()) haveMasks = EdgeMasks(l, g_hudQuad, fs.predictedDisplayTime, &maskAcq);
+            else if (!worldBehind && haveHud && g_holdOn.load() && !g_holdLook.load() && g_heldPanel.load()) haveMasks = EdgeMasks(l, g_hudQuad, fs.predictedDisplayTime, &maskAcq);
             bool steady = false;
             if (XrPictureSteady()) {
                 PanelsBegin();
                 if (haveScreen) PanelAdd(kPanelScreen, g_screenQuad);
                 if (haveHud) PanelAdd(kPanelHud, g_hudQuad);
+                if (haveLow) PanelAdd(kPanelHud, g_hudLowQuad);
+                if (haveWrist) PanelAdd(kPanelWrist, g_wristQuad);
                 if (haveMenu) PanelAdd(kPanelMenu, g_menuQuad);
                 steady = PanelsRender(l, viewPoses, viewFovs, frameSpace);
             }
@@ -1814,6 +1983,8 @@ static DWORD WINAPI XrWorker(void*) {
             } else {
                 if (haveScreen) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_screenQuad);
                 if (haveHud) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_hudQuad);
+                if (haveLow) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_hudLowQuad);
+                if (haveWrist) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_wristQuad);
                 if (haveMenu) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_menuQuad);
             }
             if (haveMasks) for (int e = 0; e < 2; ++e) layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_maskQuad[e]);
@@ -1828,6 +1999,7 @@ static DWORD WINAPI XrWorker(void*) {
             g_xrHolds = -1;
             if (eyeAcq) for (int e = 0; e < 2; ++e) Release(g_chain[e]);
             if (hudAcq) Release(g_hudChain.chain);
+            if (wristAcq) Release(g_wristChain.chain);
             if (screenAcq) Release(g_screenChain.chain);
             if (menuAcq) Release(g_menuChain.chain);
             if (maskAcq) Release(g_maskChain.chain);

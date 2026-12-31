@@ -56,6 +56,14 @@ int main() {
         uint16_t e[8] = {7, 0, 0x1000, 0x0040, 20000, 0, 0, 0}; VrIntoXInput(e, VrPad{}, true); Check(e[2] == 0x1000 && e[3] == 0x0040 && e[4] == 20000, "a real pad beside resting VR controllers: untouched");
     }
     {
+        {   // a terminal
+            printf("-- at a terminal\n"); VrPadMap q; VrRaw a; double s = 5; auto st = [&](int n = 1) { VrPad o; for (int i = 0; i < n; ++i) { s += 0.014; o = q.Step(a, s, 4); } return o; };
+            a.ly = -1; VrPad o = st(20); Check(o.buttons == 0x0002 && o.ly == 0, "left stick down is the D-pad down, for as long as it is held");
+            a.ly = 0; o = st(); Check(o.buttons == 0, "let go: nothing"); a.lx = 0.8f; a.ly = 0.7f; o = st(); Check(o.buttons == 0x0008, "mostly right: right"); a.ly = 0.85f; o = st(); Check(o.buttons == 0x0008, "a little past the diagonal: no jump to up"); a.ly = 1; a.lx = 0.2f; o = st(); Check(o.buttons == 0x0001, "then up: up");
+            a = {}; a.lg = 1; o = st(); Check(o.buttons == 0x0100, "left grip: LB at once"); a.ly = -1; o = st(); Check(o.buttons == 0x0102, "  and the stick still picks"); a = {}; o = st(30); Check(o.buttons == 0, "  nothing after it");
+            a.rg = 1; o = st(); Check(o.buttons == 0x0200, "right grip: RB"); a = {}; a.l3 = true; a.lx = 1; o = st(); Check(o.buttons == 0 && o.lx == 1, "stick pressed in: moves the map"); a = {}; a.rx = 0.5f; o = st(); Check(o.rx == 0.5f, "right stick as it is");
+            a = {}; a.ly = -1; st(3); a.lg = 1; st(3); a = {}; o = q.Step(a, s + 0.014, 1); Check(o.buttons == 0, "back to playing: nothing left over");
+        }
         printf("-- the layout\n");
         VrPadMap m; double t = 10; VrRaw r; auto go = [&](double secs) { VrPad o; uint32_t any = 0; for (int i = 0; i < int(secs / 0.014 + 0.5); ++i) { t += 0.014; o = m.Step(r, t); any |= o.buttons; } o.lt = float(any); return o; };
         r.lg = 1; Check(uint32_t(go(0.1).lt) == 0, "left grip: waits a moment"); Check(go(0.4).buttons == 0x0100, "  then LB"); r.ly = 1; { const VrPad o = go(0.2); Check(o.buttons == 0x0001 && o.ly == 0, "  stick up with it: D-pad up, no walking"); }
@@ -93,7 +101,7 @@ int main() {
         m.back[1] = true; r.rg = 1; run(0.6); Check(p.buttons == 0x0008 && m.drew[1] == 2 && p.ly == 1, "held there: the wheel, he walks on"); m.back[1] = false; r.ry = -1; run(0.3); Check(p.buttons == 0x0008 && p.ry == -1 && r2 == 0, "  hand moved: stays, the right stick picks"); r.rg = 0; run(0.1); Check(p.buttons == 0 && p.ry == 0, "  let go: closed, the stick still held does nothing"); r = VrRaw{}; run(0.1); r.rx = 1; run(0.1); Check(p.rx == 1, "  then it turns again"); r = VrRaw{}; run(0.1);
         r.rg = 1; run(0.2); m.back[1] = true; run(0.6); Check(all == 0 && p.rt == 1, "grip closed before (balance): stays R2, no wheel"); r.rg = 0; run(0.1); m.holds[1] = true; r.rg = 1; run(0.6); Check(all == 0, "a package in that hand: nothing"); m.holds[1] = false; r.rg = 0; run(0.1);
         m.back[1] = false; m.back[0] = true; r.lg = r.rg = 1; run(0.6); Check(p.buttons == 0x0008 && l2 == 0 && p.rt == 1 && !p.gripOnly, "left hand works too, the right one keeps its R2"); r = VrRaw{}; run(0.1);
-        r.lg = 1; for (int i = 0; i < 60; ++i) p = m.Step(r, t += 0.01, 0); Check(p.buttons == 0x0100, "in menus: LB as always");
+        r.lg = 1; for (int i = 0; i < 60; ++i) p = m.Step(r, t += 0.01, 0); Check(p.buttons == 0x0100, "in menus: LB as always"); r = VrRaw{}; for (int i = 0; i < 30; ++i) p = m.Step(r, t += 0.01, 0); { bool lb = false; r.lg = 1; for (int i = 0; i < 35; ++i) { p = m.Step(r, t += 0.01, 0); lb = lb || (p.buttons & 0x0100); } r.ly = -1; for (int i = 0; i < 10; ++i) { p = m.Step(r, t += 0.01, 0); lb = lb || (p.buttons & 0x0100); } Check(p.buttons == 0x0002 && !lb, "in menus: grip, then the stick 0.35 s later: only the D-pad, the page stays"); } r = VrRaw{}; for (int i = 0; i < 30; ++i) p = m.Step(r, t += 0.01, 0);
     }
     {   // hanging on a zipline
         VrPadMap m; VrRaw r; double t = 100; VrPad p; auto run = [&](double s) { uint16_t all = 0; for (int i = 0; i < int(s / 0.01); ++i) { p = m.Step(r, t += 0.01, 2); all |= p.buttons; } return all; };

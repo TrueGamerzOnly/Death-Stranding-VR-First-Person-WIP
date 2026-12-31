@@ -1,3 +1,4 @@
+#include <array>
 // fp.inc's head code on memory laid out like the game's, filled from the recorded data of Sam's model.
 #include <windows.h>
 #include <atomic>
@@ -9,14 +10,14 @@
 #include <vector>
 #include <algorithm>
 #include <unordered_map>
-struct { int view = 1, hudMode = 0, hudSize = 160, hudDist = 180; } g_set;
+struct { int view = 1, hudMode = 0, hudSize = 160, hudDist = 180, hudX = 0, hudY = -10; } g_set;
 struct XrEyePose { float qx, qy, qz, qw, px, py, pz, a, b, c, d; };
 struct V3 { float x, y, z; };
 static V3 QRot(const XrEyePose& q, V3 v) { const V3 u{q.qx, q.qy, q.qz}; const V3 t{2 * (u.y * v.z - u.z * v.y), 2 * (u.z * v.x - u.x * v.z), 2 * (u.x * v.y - u.y * v.x)}; return {v.x + q.qw * t.x + u.y * t.z - u.z * t.y, v.y + q.qw * t.y + u.z * t.x - u.x * t.z, v.z + q.qw * t.z + u.x * t.y - u.y * t.x}; }
 static XrEyePose g_pose[2]; static bool g_poseValid = true;
-static int s_hud = 0; static float s_hudX = 0, s_hudY = 0; static void XrSetHud(int m, float, float x, float y, float) { s_hud = m; s_hudX = x; s_hudY = y; } static void ApplyPanels() { s_hud = 0; }
+static int s_hud = 0; static float s_hudX = 0, s_hudY = 0; static void XrSetHud(int m, float, float x, float y, float, bool = false, float = 0, float = 0) { s_hud = m; s_hudX = x; s_hudY = y; } static void ApplyPanels() { s_hud = 0; }
 struct Sig { uint8_t* at; }; static Sig g_sigs[6]; enum { S_FPVIS, S_FPNOTIFY, S_FPWAKE, S_FPPART, S_FPSETXF, S_FPMESH };
-static uint8_t* g_pCap60 = nullptr; static volatile bool g_heldMenuOn = false; static volatile LONG g_pivotOn = 0;
+static uint8_t* g_pCap60 = nullptr; static volatile bool g_heldMenuOn = false; static bool g_heldLook = false; static volatile LONG g_pivotOn = 0;
 static uint8_t* g_base = nullptr; static std::wstring g_dir; static double g_clock = 100;
 static double Now() { return g_clock; }
 static int IniInt(const wchar_t*, const wchar_t*, int d) { return d; }
@@ -25,19 +26,24 @@ static void Log(const char* f, ...) { va_list a; va_start(a, f); printf("   log:
 static int g_fpGun = 1, g_fpRings = 1, g_fpBeam = 1;
 static int g_fpRoute = 1;  // fp_lines.inc
 static std::atomic<uint32_t> c_fpBeam[4];
+#include "../src/wrist.h"
+#include <cstdlib>
 #include "../src/vrpad.h"
+static void XrSetDs2(bool) {} static void XrSetMoves(bool) {} static bool XrSteady() { return false; } static void XrSetSam(int, const uint32_t*, double) {} static bool XrLook() { return false; } static bool XrHeldFacing(float*, float*, float*) { return false; } static bool XrBarHeld(int) { return false; } static void XrSetBars(bool, bool, bool) {} static void XrSetTouch(int) {} static void XrSetSeat(bool, bool) {} static void XrSetRoom(int) {} static bool XrMenuPanel(float (*)[3], float*, float*) { return false; } static void XrSetMenuCuff(int) {} static void FpMenuLight(const double*, const double (*)[3], float) {} static uint32_t XrFunc() { return 0; } static void XrSetAmmo(int, int) {} static bool XrClimb(int*, bool*) { return false; } static int XrClimbHands() { return 0; } static void XrSetPod(bool, bool, int) {} static int XrPodHeld() { return 0; } void XrSetPlant(bool) {} void XrSetSpray(bool) {} bool XrStill() { return false; } static void XrSetStrand(bool) {} static void XrSetStrapOnly(bool) {} static void XrSetBody(float, float, bool) {} static int XrStrapHeld() { return 0; }
 static bool s_grip = false; static bool XrPad(VrPad* o) { o->gripOnly = s_grip; return s_grip; }
 static bool s_hand = false; static XrEyePose s_handPose{0, 0, 0, 1, 0, 0, 0}; static void FpLineHold(bool) {} static int g_fpBeamPct = 45;
-static bool XrHand(int, XrEyePose* o, bool = false) { *o = s_handPose; return s_hand; }
+static std::atomic<int64_t> g_xrHandAhead{0}; static bool XrHand(int, XrEyePose* o, bool = false, bool = false) { *o = s_handPose; return s_hand; }
 static double s_beam[6]; static int s_beams = 0; static void FpHandBeam(const double* a, const double* b) { memcpy(s_beam, a, 24); memcpy(s_beam + 3, b, 24); ++s_beams; }
 #include "../src/fp.inc"
-static void FpGrabTick(uint8_t*) {}
+static void FpGrabTick(uint8_t*) {} static void FpMagModel(uint8_t*, const FpPlace&) {} static void FpMagWhere(uint8_t*, FpPlace&) {} static void FpMagTick(uint8_t*, uint8_t*, uint8_t*) {} static void FpCockTick(uint8_t*) {}
 static uint8_t* g_samP; static uint8_t* RpGetSam() { return g_samP; }
 static int bad = 0;
 static void Check(bool ok, const char* w, double v = 0) { printf("%s  %s (%.4f)\n", ok ? "ok  " : "FAIL", w, v); if (!ok) ++bad; }
 static std::vector<uint8_t> File(const std::string& p) { std::vector<uint8_t> d; FILE* f = nullptr; if (!fopen_s(&f, p.c_str(), "rb")) { uint8_t b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) d.insert(d.end(), b, b + n); fclose(f); } return d; }
 template <class T> static void Put(std::vector<uint8_t>& v, size_t o, T x) { memcpy(v.data() + o, &x, sizeof x); }
-int main(int, char** arg) {
+static int Z(int v) { return v == g_fpHeadMask ? 0 : v; }  // hidden: 0, or with the shadow kept the mask itself
+int main(int argc, char** arg) {
+    g_fpHeadMask = argc > 3 ? std::atoi(arg[3]) : 0;  // run once with 0 (not drawn at all) and once with 252 (only the shadow)
     const std::string dir = arg[1]; g_fpWith = 0;  // the turned body has its own part at the end
     std::vector<uint8_t> smr = File(dir + "\\" + arg[2]), bones = File(dir + "\\d0_m00_bones.bin");
     if (smr.size() != 0x300 || bones.size() != 181 * 0x30) { printf("no data\n"); return 1; }
@@ -56,7 +62,7 @@ int main(int, char** arg) {
     Put(smr, 0x60, 0);
     static int notified = 0, woken = 0, gameVis = 0;
     g_sigs[S_FPNOTIFY].at = reinterpret_cast<uint8_t*>(+[](uint8_t*, uint32_t w) { if (w == 2) ++notified; }); g_sigs[S_FPWAKE].at = reinterpret_cast<uint8_t*>(+[](uint8_t*) { ++woken; });
-    static int offs = 0; g_sigs[S_FPPART].at = reinterpret_cast<uint8_t*>(+[](uint8_t* p, bool on) { p[0x10c] = on ? p[0x1a8] : 0; offs += !on; });
+    static int offs = 0; g_sigs[S_FPPART].at = reinterpret_cast<uint8_t*>(+[](uint8_t* p, bool on) { p[0x10c] = on ? p[0x1a8] : 0; offs += p[0x10c] == g_fpHeadMask; });
     g_sigs[S_FPSETXF].at = reinterpret_cast<uint8_t*>(+[](uint8_t* e, const void* w) { memcpy(e + 0xc8, w, 60); });
     g_sigs[S_FPVIS].at = reinterpret_cast<uint8_t*>(+[](uint8_t* mr) { ++gameVis; uint64_t* l = *reinterpret_cast<uint64_t**>(mr + 0x68); for (int i = 0; i < *reinterpret_cast<int*>(mr + 0x60); ++i) reinterpret_cast<uint8_t*>(l[i] & ~3ull)[0x10d] = 255; });
     FpGameTick(); Check(g_fpRep.load() == rep.data(), "Sam found");
@@ -89,11 +95,11 @@ int main(int, char** arg) {
     struct Mod { std::vector<uint8_t> mr = std::vector<uint8_t>(0x400), part = std::vector<uint8_t>(0x1b0 * 3), own = std::vector<uint8_t>(0x400); std::vector<uint64_t> list; std::vector<uint8_t> mesh[3]; };
     auto fill = [&](Mod& m, uint8_t* owner) { m.list.clear(); for (int i = 0; i < 3; ++i) { uint8_t* p = m.part.data() + i * 0x1b0; p[0x10c] = 1; p[0x1a8] = 1; p[0x10d] = 255; m.mesh[i].assign(0x100, 0); Put(m.part, i * 0x1b0 + 0xe0, m.mesh[i].data()); m.list.push_back(reinterpret_cast<uint64_t>(p) | (i & 3)); } Put(m.mr, 0x60, 3); Put(m.mr, 0x68, m.list.data()); Put(m.mr, 0x28, owner); };
     auto at = [&](Mod& m, double x, double z) { const double a[3] = {h.at[0] + x, h.at[1], h.at[2] + z}; memcpy(m.mr.data() + 0x88, a, 24); };
-    auto vis = [](Mod& m, int i) { return int(m.part[i * 0x1b0 + 0x10d]); };
+    auto vis = [](Mod& m, int i) { return Z(m.part[i * 0x1b0 + 0x10d]); };
     frame(1); h = FpHeadGet(); Mod face, box; fill(face, face.own.data()); fill(box, box.own.data()); at(face, 0.004, 0); at(box, -0.3, -0.5);
     FpModel(face.mr.data()); FpModel(box.mr.data());
     Check(vis(face, 0) == 0 && vis(face, 1) == 0 && vis(face, 2) == 0 && notified == 1 && woken == 1, "face piece switched off, game told once", notified); Check(vis(box, 0) == 255, "cargo box untouched");
-    auto drawn = [](Mod& m, int i) { return int(m.part[i * 0x1b0 + 0x10c]); };
+    auto drawn = [](Mod& m, int i) { return Z(m.part[i * 0x1b0 + 0x10c]); };
     Check(!drawn(face, 0) && !drawn(face, 1) && !drawn(face, 2) && offs == 3, "  and really not drawn", offs); g_clock += 0.3; FpSkin(smr.data()); FpModel(face.mr.data()); Check(notified == 1 && offs == 3, "off: quiet");
     face.part[0x10c] = 1; FpModel(face.mr.data()); Check(!drawn(face, 0), "the game turns one on again: off at once");
     at(face, 0.25, 0); FpModel(face.mr.data()); Check(vis(face, 0) == 0, "a frame apart at a run: stays off"); at(face, 3, 0); FpModel(face.mr.data()); Check(vis(face, 0) == 255 && gameVis == 1 && drawn(face, 0) == 1 && drawn(face, 2) == 1, "taken off and put down: drawn again");
@@ -127,13 +133,13 @@ int main(int, char** arg) {
         auto make = [&](Comp& c, uint8_t* owner, const double* at) {
             for (int i = 0; i < 3; ++i) { c.inst[i].assign(0x58, 0); Put(c.inst[i], 0xc, 255); Put(c.inst[i], 0x10, 255); Put(c.slots, i * 0xc0 + 0xa0, c.inst[i].data()); }
             Put(c.model, 0x128, 3); Put(c.model, 0x130, c.slots.data()); c.list[0] = reinterpret_cast<uint64_t>(c.model.data()); Put(c.o, 0x30, 1); Put(c.o, 0x38, &c.list[0]); Put(c.o, 0x28, owner); if (at) memcpy(c.own.data() + 0xa0, at, 24); };
-        auto drawnAll = [&](Comp& c) { int k = 0; for (auto& i : c.inst) k += *reinterpret_cast<int*>(i.data() + 0x10) != 0; return k; };
+        auto drawnAll = [&](Comp& c) { int k = 0; for (auto& i : c.inst) k += Z(*reinterpret_cast<int*>(i.data() + 0x10)) != 0; return k; };
         g_fpOn = true; g_clock += 0.02; FpSkin(smr.data()); const FpHeadNow hn = FpHeadGet(); double far_[3] = {hn.at[0] + 2, hn.at[1], hn.at[2]};
         static Comp rig, suit, cap, face, hair2, other; make(rig, rep.data(), nullptr); make(suit, rep.data(), nullptr); make(cap, cap.own.data(), hn.at); make(face, face.own.data(), hn.at); Put(face.o, 0x58, face.inst[0].data()); make(hair2, rep.data(), nullptr); Put(hair2.o, 0xc88, 2); make(other, other.own.data(), far_);
         auto all = [&] { FpFaceTick(rig.o.data(), kFpRig); FpFaceTick(suit.o.data(), kFpCover); FpFaceTick(cap.o.data(), kFpCoverAnim); FpFaceTick(face.o.data(), kFpFace); FpFaceTick(hair2.o.data(), kFpHair); FpFaceTick(other.o.data(), kFpRig); };
         all(); Check(drawnAll(rig) == 0 && drawnAll(cap) == 0 && drawnAll(face) == 2 && *reinterpret_cast<int*>(hair2.o.data() + 0xc88) == 0, "face rig, cap, face mesh and hair off");
         Check(drawnAll(suit) == 3 && drawnAll(other) == 3, "  his suit and a stranger's face stay");
-        static std::vector<uint8_t> fresh(0x58); Put(fresh, 0xc, 200); Put(fresh, 0x10, 200); Put(rig.slots, 0xc0 + 0xa0, fresh.data()); all(); Check(*reinterpret_cast<int*>(fresh.data() + 0x10) == 0, "  a rebuilt mesh goes off too");
+        static std::vector<uint8_t> fresh(0x58); Put(fresh, 0xc, 200); Put(fresh, 0x10, 200); Put(rig.slots, 0xc0 + 0xa0, fresh.data()); all(); Check(Z(*reinterpret_cast<int*>(fresh.data() + 0x10)) == 0, "  a rebuilt mesh goes off too");
         double run[3] = {hn.at[0] + 0.15, hn.at[1], hn.at[2]}; memcpy(cap.own.data() + 0xa0, run, 24); Put(cap.inst[0], 0xc, 255); Put(cap.inst[0], 0x10, 255); all(); Check(drawnAll(cap) == 0, "  a frame apart at a run: stays off");
         g_fpOn = false; all(); Check(drawnAll(rig) == 2 + 0 && *reinterpret_cast<int*>(fresh.data() + 0x10) == 200 && drawnAll(cap) == 3 && drawnAll(face) == 3, "  third person: all drawn again with their own values");
         Put(rig.o, 0x38, uint64_t(0x1234)); g_fpOn = true; all(); Check(true, "  a bad list address survives"); g_fpOn = false; all();
@@ -143,7 +149,7 @@ int main(int, char** arg) {
         const int kinds[4] = {2, 1, 2, 1}, regions[4] = {1, 0, 2, 0}; cov.slots.resize(4 * 0xc0); make(cov, rep.data(), nullptr); Put(cov.model, 0x128, 4); Put(inst4, 0xc, 255); Put(inst4, 0x10, 255); Put(cov.slots, 3 * 0xc0 + 0xa0, inst4.data()); Put(cov.model, 0x130, cov.slots.data());
         for (int i = 0; i < 4; ++i) { Put(rs[i].r, 0x28, sm[i].m.data()); Put(rs[i].r, 0xd0, rs[i].x.data()); Put(rs[i].r, 0xd8, kinds[i]); Put(rs[i].x, 0x40, regions[i]); arr[i] = reinterpret_cast<uint64_t>(rs[i].r.data()); }
         Put(entry, 0, 4); Put(entry, 8, &arr[0]); Put(comp, 0x50, 1); Put(comp, 0x58, entry.data()); Put(cov.o, 0x20, comp.data());
-        auto see = [&] { std::string s; for (auto& i : cov.inst) s += *reinterpret_cast<int*>(i.data() + 0x10) ? '1' : '0'; return s + (*reinterpret_cast<int*>(inst4.data() + 0x10) ? '1' : '0'); };
+        auto see = [&] { std::string s; for (auto& i : cov.inst) s += Z(*reinterpret_cast<int*>(i.data() + 0x10)) ? '1' : '0'; return s + (Z(*reinterpret_cast<int*>(inst4.data() + 0x10)) ? '1' : '0'); };
         g_fpOn = true; g_fpHide = 1; FpFaceTick(cov.o.data(), kFpCover); Check(see() == "0001", "All: hair, side hair and hood go, the suit stays"); printf("   got %s\n", see().c_str());
         g_fpHide = 2; FpFaceTick(cov.o.data(), kFpCover); Check(see() == "0011", "Not hat, hood: the hood is back, the hair stays off"); printf("   got %s\n", see().c_str());
         g_fpHide = 1; FpFaceTick(cov.o.data(), kFpCover); Check(see() == "0001", "  and off again");
@@ -151,7 +157,7 @@ int main(int, char** arg) {
         // Sam's long hair as logged: anchored to the head, hanging on spine, shoulders, neck and head; and his collar, anchored to the neck
         static Res lr[2]; static Skin ls; static uint64_t la[2][3]; static std::vector<uint8_t> lc[2], le[2]; static Comp lo[2]; skin(ls, {5, 6, 29, 30, 31}, {}, false);
         for (int i = 0; i < 2; ++i) { make(lo[i], rep.data(), nullptr); Put(lo[i].model, 0x128, 1); Put(lo[i].model, 0x160, i ? 29 : 31); Put(lr[i].r, 0x28, ls.m.data()); Put(lr[i].r, 0xd8, 1); la[i][0] = reinterpret_cast<uint64_t>(lr[i].r.data()); lc[i].assign(0x80, 0); le[i].assign(0x20, 0); Put(le[i], 0, 1); Put(le[i], 8, &la[i][0]); Put(lc[i], 0x50, 1); Put(lc[i], 0x58, le[i].data()); Put(lo[i].o, 0x20, lc[i].data()); }
-        auto first = [&](int i) { return *reinterpret_cast<int*>(lo[i].inst[0].data() + 0x10); };
+        auto first = [&](int i) { return Z(*reinterpret_cast<int*>(lo[i].inst[0].data() + 0x10)); };
         g_fpOn = true; for (int mode : {1, 2}) { g_fpHide = mode; for (auto& c : lo) FpFaceTick(c.o.data(), kFpCover); Check(first(0) == 0 && first(1) == 255, mode == 1 ? "long hair goes, the collar stays" : "  the same with hat and hood shown"); }
         g_fpHide = 1; g_fpOn = false; for (auto& c : lo) FpFaceTick(c.o.data(), kFpCover); Check(first(0) == 255, "  third person: hair back");
         // a hat and glasses on the head joint
@@ -159,7 +165,16 @@ int main(int, char** arg) {
         for (int k = 0; k < 2; ++k) { auto& nn = k ? hn2 : hn1; hs[k].assign(0x100, 0); hj[k].assign(32, 0); for (int i = 0; i < 2; ++i) { Put(hj[k], i * 16, nn[i].c_str()); Put<int16_t>(hj[k], i * 16 + 8, int16_t(i - 1)); } Put(hs[k], 0x20, 2); Put(hs[k], 0x28, hj[k].data()); fill(*two[k], two[k]->own.data()); Put(two[k]->mr, 0x1a0, hs[k].data()); Put(two[k]->mr, 0, *reinterpret_cast<uint64_t*>(smr.data())); }
         g_fpOn = true; g_clock += 0.02; FpSkin(smr.data()); const FpHeadNow h3 = FpHeadGet(); for (Mod* m : two) memcpy(m->mr.data() + 0x88, h3.at, 24);
         auto both = [&] { FpModel(hat.mr.data()); FpModel(gl.mr.data()); return std::string(drawn(hat, 0) ? "1" : "0") + (drawn(gl, 0) ? "1" : "0"); };
-        g_fpHide = 1; Check(both() == "00", "All: hat and glasses go"); g_fpHide = 2; Check(both() == "10", "Not hat, hood: the hat is back, the glasses stay off"); g_fpHide = 1; Check(both() == "00", "  and off again");
+        g_fpHide = 1; Check(both() == "00", "All: hat and glasses go"); g_fpHide = 2; g_fpGlasses = 0; Check(both() == "10", "Not hat, hood: the hat is back, glasses set to Off stay off"); g_fpGlasses = 1; Check(both() == "11", "  glasses set to On: back too");
+        {   // told by the shape: the Ludens pair, a cap (measured boxes)
+            static std::vector<uint8_t> lm[3], lb[3]; static std::vector<float> lv[3]; static Mod lud; fill(lud, lud.own.data());
+            auto shape = [&](std::initializer_list<std::array<float, 6>> bx) { int i = 0; for (const auto& a : bx) { lm[i].assign(0x120, 0); lb[i].assign(0x60, 0); lv[i] = {3e38f, 3e38f, 3e38f, 0, -3e38f, -3e38f, -3e38f, 0, a[0], a[1], a[2], 0, a[3], a[4], a[5], 0}; Put(lm[i], 0, g_base + 0x3c112b8); Put(lm[i], 0xa0, lb[i].data()); Put(lb[i], 0x20, 2); Put(lb[i], 0x28, lv[i].data()); Put(lud.part, i * 0x1b0 + 0xe0, lm[i].data()); ++i; } Put(lud.mr, 0x60, i); return FpGlassShape(lud.mr.data()); };
+            Check(shape({{-.0863f, -.04f, .0054f, .0863f, .1331f, .0761f}, {-.0572f, .0983f, .0291f, .0572f, .1159f, .0608f}}), "the Ludens pair is told by its shape"); Check(!FpIsLens(lud.part.data()) && FpIsLens(lud.part.data() + 0x1b0), "  its lenses are the second part");
+            { memcpy(lud.mr.data() + 0x88, h3.at, 24); std::vector<uint8_t> none(0x100), jn(32); static std::string rn = "Root", hp = "JNT_Hips"; Put(jn, 0, rn.c_str()); Put(jn, 16, hp.c_str()); Put(none, 0x20, 2); Put(none, 0x28, jn.data()); Put(lud.mr, 0x1a0, none.data()); Put(lud.mr, 0, *reinterpret_cast<uint64_t*>(smr.data()));
+              auto two = [&] { for (int i = 0; i < 3; ++i) { FpModel(lud.mr.data()); g_clock += 0.001; } return std::string(drawn(lud, 0) ? "1" : "0") + (drawn(lud, 1) ? "1" : "0"); };
+              g_fpHide = 2; g_fpGlasses = 1; Check(two() == "11", "  On: frame and lenses"); g_fpGlasses = 2; Check(two() == "10", "  Clear lenses: the frame only"); g_fpGlasses = 0; Check(two() == "00", "  Off: neither"); g_fpGlasses = 2; Check(two() == "10", "  Clear lenses after Off: the frame is back"); g_fpGlasses = 1; Check(two() == "11", "  On again: all back"); g_fpOn = false; two(); g_fpOn = true; }
+            Check(!shape({{-.0922f, -.1072f, -.0367f, .0961f, .1840f, .1122f}}), "  a cap is not"); Check(!shape({{-.0291f, -.156f, -.0281f, .0285f, -.0846f, .0359f}}), "  a hair tie is not");
+        } g_fpHide = 1; Check(both() == "00", "  and off again");
         g_fpOn = false; both(); all(); FpFaceTick(cov.o.data(), kFpCover);
         memcpy(rep.data() + 0xa0, sam, 24);
     }
@@ -170,12 +185,13 @@ int main(int, char** arg) {
         auto worst = [&](const float* m, const float* want) { float e = 0; for (int r = 0; r < 3; ++r) { float o[3]; W(m + r * 4, o); for (int k = 0; k < 3; ++k) e = std::max(e, std::fabs(o[k] - want[r * 3 + k])); } return e; };
         auto axes = [&](float* o) { const V3 f = QRot(g_pose[0], {0, 0, -1}), u = QRot(g_pose[0], {0, 1, 0}); for (int k = 0; k < 3; ++k) { o[6 + k] = g_fpAx[k] * f.x + g_fpAx[6 + k] * f.y - g_fpAx[3 + k] * f.z; o[3 + k] = g_fpAx[k] * u.x + g_fpAx[6 + k] * u.y - g_fpAx[3 + k] * u.z; } o[0] = o[4] * o[8] - o[5] * o[7]; o[1] = o[5] * o[6] - o[3] * o[8]; o[2] = o[3] * o[7] - o[4] * o[6]; };
         float want[9];
-        for (int turn = 0; turn < 3; ++turn) {
+        for (int back : {0, 7}) for (int turn = 0; turn < 3; ++turn) {
+            g_fpHoodBack = back; const float hb = back / 100.0f, hu = hb / 2;  // FP70: the hood sits further back and half of that higher
             pose(turn == 0 ? 0.0f : 0.5f, turn == 2 ? -0.6f : 0.0f, 0); for (int i = 0; i < 40; ++i) { game(0.095f, 0.055f, 1.435f); frame(1); }  // the game blends anew each frame
             game(0.095f, 0.055f, 1.435f); FpSkin(smr.data()); axes(want);
             Check(worst(M(31), want) < 2e-3, turn == 0 ? "hood: looking ahead, the head bone is left, up, forward" : turn == 1 ? "  29 degrees right" : "  and 34 down", worst(M(31), want));
             Check(std::fabs(FpHeadGet().off[2] - 1.435) < 0.003, "  Sam's own head is still what the view follows", FpHeadGet().off[2]);
-            float o[3]; W(M(31) + 12, o); double e = 0; for (int k = 0; k < 3; ++k) { const double lean = -g_fpAx[k] * g_fpNeck.ox - g_fpAx[6 + k] * g_fpNeck.oy + g_fpAx[3 + k] * g_fpNeck.oz, x = place[k] + o[k] + want[6 + k] * 0.10 + want[3 + k] * 0.10 - g_fpEye[k] - lean; e += x * x; } Check(std::sqrt(e) < 0.004, "  joint 10 cm under and behind the eyes", std::sqrt(e));
+            float o[3]; W(M(31) + 12, o); double e = 0; for (int k = 0; k < 3; ++k) { const double lean = -g_fpAx[k] * g_fpNeck.ox - g_fpAx[6 + k] * g_fpNeck.oy + g_fpAx[3 + k] * g_fpNeck.oz, x = place[k] + o[k] + want[6 + k] * (0.10 + hb) + want[3 + k] * (0.10 - hu) - g_fpEye[k] - lean; e += x * x; } Check(std::sqrt(e) < 0.004, back ? "  joint 17 cm behind and 6.5 cm under the eyes" : "  joint 10 cm under and behind the eyes", std::sqrt(e));
         }
         const auto turned = mats; FpSkin(smr.data()); float dif = 0; for (size_t i = 0; i < mats.size() / 4; ++i) dif = std::max(dif, std::fabs(reinterpret_cast<const float*>(mats.data())[i] - reinterpret_cast<const float*>(turned.data())[i]));
         Check(dif < 1e-5 && std::fabs(FpHeadGet().off[2] - 1.435) < 0.003, "no new bones from the game: not turned twice", dif);
@@ -359,7 +375,8 @@ int main(int, char** arg) {
         // the game's own look-around camera at his head: first person stays; a room's fixed camera: the game's picture
         face(0); play(60, 0); Check(g_fpOn, "back in first person"); { const double keep[3] = {cam[0], cam[1], cam[2]}; const double c1[3] = {sam_[0], sam_[1], sam_[2] + 1.5};
           for (int i = 0; i < 40; ++i) { memcpy(cam, c1, 24); game(0.095f, 0.055f, 1.435f); g_clock += 0.02; FpSkin(smr.data()); FpViewTick(cam, R, F, U); } Check(g_fpOn, "look-around camera: first person stays"); g_pivotOn = 1; for (int i = 0; i < 40; ++i) { g_clock += 0.02; FpViewTick(cam, R, F, U); } Check(g_fpOn, "  also while it turns in place");
-          memcpy(cam, keep, 24); for (int i = 0; i < 40; ++i) { g_clock += 0.02; FpViewTick(cam, R, F, U); } Check(!g_fpOn, "a private room's camera: the game's picture"); g_pivotOn = 0; }
+          memcpy(cam, keep, 24); for (int i = 0; i < 40; ++i) { g_clock += 0.02; FpViewTick(cam, R, F, U); } Check(!g_fpOn, "a private room's camera: the game's picture"); g_pivotOn = 0;
+          auto run = [&] { for (int i = 0; i < 40; ++i) { g_clock += 0.02; FpViewTick(cam, R, F, U); } }; run(); Check(g_fpOn, "  the camera moves again: first person"); g_fpGunKind = 0x31; run(); g_pivotOn = 1; run(); Check(g_fpOn, "FP73: a ladder held far down turns the camera in place: first person stays"); g_fpGunKind = 0; run(); Check(g_fpOn, "  put down, the camera still stands: stays"); g_pivotOn = 0; run(); g_pivotOn = 1; run(); Check(!g_fpOn, "  the next time with empty hands: the room again"); g_pivotOn = 0; run(); }
         memcpy(smr.data() + 0xa0, rot0, 36); g_fpWith = 0;
     }
     {
@@ -369,6 +386,57 @@ int main(int, char** arg) {
         Check(same, "all 16 directions reach the game as pushed");
         float lx = 0, ly = 1, rx = 0, ry = 1; FpPad(false, false, true, lx, ly, rx, ry); Check(std::fabs(lx) > 0.4f && ry == 1, "  walking on keeps its course", lx);
         lx = ly = rx = 0; ry = 1; FpPad(false, false, false, lx, ly, rx, ry); Check(ry == -0.6f && rx == 0.4f, "  no wheel: up and down come from the head, as before", ry);
+    }
+    {
+        printf("-- the HUD on the right wrist\n");
+        // Head at 1.6 m looking 45 degrees down; the hand in front of the chest, the back of it straight up, fingers to the left.
+        const float eye[3] = {0, 1.6f, 0}, eq[4] = {-0.38268f, 0, 0, 0.92388f}, hp[3] = {0, 1.2f, -0.4f}, hq[4] = {0, 0, 0.70711f, 0.70711f};
+        const wrist::Place o = wrist::Put(hp, hq, eye, eq, 0.11f, 0.13f, 0.06f);
+        float x[3], y[3], z[3], b[3]; wrist::Turn(o.q, 1, 0, 0, x); wrist::Turn(o.q, 0, 1, 0, y); wrist::Turn(o.q, 0, 0, 1, z); wrist::Turn(hq, 0, 1, 0, b);
+        Check(z[1] > 0.99f, "faces out of the back of the arm", z[1]);
+        Check(y[2] < -0.99f, "its top is away from the player", y[2]);
+        Check(x[0] > 0.99f, "reads left to right", x[0]);
+        Check(std::fabs(o.p[1] - 1.26f) < 0.001f, "6 cm off the arm", o.p[1]);
+        Check(std::fabs(o.p[0] - (o.w - 0.11f) / 2 - b[0] * 0.13f) < 0.001f, "the first part sits on the wrist", o.p[0]);
+        Check(o.facing > 0.5f, "seen from here", o.facing);
+        const float palm[4] = {0, 0, -0.70711f, 0.70711f}; Check(wrist::Put(hp, palm, eye, eq, 0.11f, 0.13f, 0.06f).facing < -0.3f, "palm up: turned away"); Check(wrist::Put(hp, palm, eye, eq, 0.11f, 0.13f, 0.06f, true).facing > 0.3f && wrist::Put(hp, hq, eye, eq, 0.11f, 0.13f, 0.06f, true).facing < -0.3f, "on the left arm: the other way round");
+        std::srand(5); float worst = 0;
+        for (int i = 0; i < 20000; ++i) {
+            float q[2][4]; for (auto& v : q) { float l = 0; for (float& k : v) { k = std::rand() / float(RAND_MAX) - 0.5f; l += k * k; } l = std::sqrt(l); for (float& k : v) k /= l; }
+            const wrist::Place r = wrist::Put(hp, q[0], eye, q[1], 0.11f, 0.13f, 0.06f); float n[3], u[3], h[3], w[3];
+            wrist::Turn(r.q, 0, 0, 1, n); wrist::Turn(q[0], 1, 0, 0, h); wrist::Turn(r.q, 0, 1, 0, u); wrist::Turn(q[1], 0, 1, 0, w);
+            float e = std::fabs(1 - wrist::Dot(n, h)); if (std::fabs(wrist::Dot(w, h)) < 0.97f && wrist::Dot(u, w) <= 0) e = 1;
+            if (!(e <= worst)) worst = e;
+        }
+        Check(worst < 0.001f, "any hand and head: on the arm, never upside down", worst);
+        for (const int* s : {new int[2]{2112, 2304}, new int[2]{1920, 1080}, new int[2]{2560, 1440}}) {
+            const wrist::Box a = wrist::Part(0, s[0], s[1]), c = wrist::Part(1, s[0], s[1]);
+            Check(a.x0 > 0 && a.x1 < c.x0 && c.x1 < s[0] && a.y1 < s[1] && a.y0 == c.y0 && a.y1 == c.y1 && a.x1 - a.x0 + c.x1 - c.x0 <= 640 && a.y1 - a.y0 + wrist::RowPx(a.y1 - a.y0) <= 800, "parts lie in the picture", float(s[0]));
+        }
+        {
+            const wrist::Box a = wrist::Part(0, 2112, 2304); const int part = a.x1 - a.x0, row = wrist::RowPx(a.y1 - a.y0); const float wide = 16.0f * 2304 / (9.0f * 2112); wrist::Box s[28];
+            static const char* const kPic[10] = {" _ | ||_|", "     |  |", " _  _||_ ", " _  _| _|", "   |_|  |", " _ |_  _|", " _ |_ |_|", " _   |  |", " _ |_||_|", " _ |_| _|"};
+            bool all = true, inside = true; float form = 0;
+            for (int n = 0; n < 10; ++n) {
+                const int k = wrist::Digits(n, part, row, wide, s, 28), H = int(row * 0.76f), y0 = (row - H) / 2, w = std::max(3, int(H * 0.52f / wide)), x0 = (part - w) / 2; form = w * wide / H;
+                auto lit = [&](float u, float v) { const int x = int(x0 + u * w), y = int(y0 + v * H); for (int i = 0; i < k; ++i) if (x >= s[i].x0 && x < s[i].x1 && y >= s[i].y0 && y < s[i].y1) return true; return false; };
+                const float at[9][2] = {{-1, 0}, {0.5f, 0.05f}, {-1, 0}, {0.04f, 0.25f}, {0.5f, 0.5f}, {0.94f, 0.25f}, {0.04f, 0.75f}, {0.5f, 0.95f}, {0.94f, 0.75f}};
+                for (int i = 0; i < 9; ++i) if (at[i][0] >= 0 && lit(at[i][0], at[i][1]) != (kPic[n][i] != ' ')) { all = false; printf("     digit %d place %d\n", n, i); }
+            }
+            Check(all, "ammo digits 0 to 9 read right"); Check(form > 0.4f && form < 0.6f, "  upright, not stretched", form);
+            for (int n : {0, 7, 36, 100, 888, 8888, 99999}) { const int k = wrist::Digits(n, part, row, wide, s, 28); inside = inside && k > 0; for (int i = 0; i < k; ++i) inside = inside && s[i].x0 >= 0 && s[i].x1 <= part && s[i].y0 >= 0 && s[i].y1 <= row && s[i].x0 < s[i].x1 && s[i].y0 < s[i].y1; }
+            Check(inside, "  up to four of them inside the row"); Check(wrist::Digits(-1, part, row, wide, s, 28) == 0, "  no weapon: nothing");
+        }
+        wrist::Pick p; double t = 10; bool on = false, tap = true; auto run = [&](double sec, bool seen, bool d) { bool all = true; for (double e = t + sec; t < e; t += 0.0139) { on = p.Step(t, true, seen, d); all = all && on; } return all; };
+        run(0.1, true, false); Check(on, "on the wrist"); tap = run(0.12, true, true) && run(0.5, true, false); Check(tap, "a tap leaves it there");
+        run(0.5, true, true); Check(!on, "wheel open: back ahead"); run(0.6, true, false); Check(on, "wheel closed: on the wrist again");
+        Check(run(0.5, false, false), "hand not seen for a moment: stays"); run(0.4, false, false); Check(!on, "not seen longer: back ahead");
+    }
+    for (int turn = -150; turn <= 150; turn += 30) for (int down = -60; down <= 115; down += 5) {  // FP74: the hand from up over ahead to past straight down
+        const float a = down * kFpPi / 180, y = turn * kFpPi / 180, s = std::sin(y), c = std::cos(y);
+        const float f[3] = {std::cos(a) * s, -std::sin(a), -std::cos(a) * c}, u[3] = {std::sin(a) * s, std::cos(a), -std::sin(a) * c}; float r = 9, p = 9;
+        const bool ok = FpPoint(f, u, &r, &p) && std::fabs(FpWrap(r - y)) < 0.01f && std::fabs(p + std::min(a, kFpPi / 2)) < 0.01f;
+        if (!ok) { ++bad; printf("FAIL hand %d right, %d down: %.1f %.1f\n", turn, down, r * 57.3f, p * 57.3f); }
     }
     printf("%d failed\n", bad); return bad != 0;
 }

@@ -2,13 +2,23 @@
 // FpArms moves the finished bones after the game's blend, FpHandModel moves models that hang on a joint of the arms (FP29: by the game's
 // own record of what hangs where). In vehicles, menus and cutscenes, or with the VR controllers put down, the arms are the game's.
 #include "fp_arm.h"
-struct FpHandsWant { bool on[2]; float off[2][3], fingers[2][3], thumb[2][3], aimW, aim[9]; double t; double eye[3]; float look[3]; double palm[2][3]; float point[2][3]; bool over[2], back[2]; };  // world; off: the wrist from Sam's place
+static std::atomic<int> g_fpGunKind{0};           // the weapon in the hand by the game's number, 0: none
+struct FpHandsWant { bool on[2]; float off[2][3], fingers[2][3], thumb[2][3], aimW, aim[9]; double t; double eye[3]; float look[3]; double palm[2][3]; float point[2][3]; bool over[2], back[2]; float bar[9]; bool barOk, aimed; };  // world; off: the wrist from Sam's place
 struct FpHandNow { double at[3]; float off[3], ax[9]; bool moved; float to[3], d[9]; double t; };  // the game's own hand: Sam's place, the wrist from it, its axes; where it went
 static FpHandsWant g_fpHandsWant{};               // both under g_fpHeadLock
 static FpHandNow g_fpHands[2]{};
 static FpArmSet g_fpArm[2];                       // 0 left, 1 right; under g_fpSkinLock
 static bool g_fpArmsOk = false;
+static std::vector<FpArmTwin> g_fpTwins;          // the left hand's finger bones and the right hand's
+#include "fp_ladder.h"
+static std::atomic<bool> g_fpGrip{false};         // the left hand holds something (FP58)
 static float g_fpArmW[2] = {};
+static std::atomic<bool> g_fpArmsGame{false};     // lab: Sam's arms as the game moves them, the hands still steer (his own reload)
+// FP61: the weapon in the right hand. rot: its axes in those of the joint it hangs on, always the same; drawn: where it is in the picture. Under g_fpHeadLock.
+static struct { float rot[9], rel[3]; int joint = -1; double t = 0; double p[3]; float a[9]; double at = 0; } g_fpRig;
+static std::atomic<int> g_fpRounds{-1}, g_fpMagNow{-1};  // in the weapon; the state of its magazine, as XrSetMag
+static std::atomic<bool> g_fpGunOut{false};       // it takes rounds
+static std::atomic<uint32_t> c_fpGunN{0}, c_fpGunOff{0}, c_fpGunMax{0}, c_fpGunAge{0};  // how far the drawn barrel is from the hand's direction (hundredths of a degree), how old that was (0.1 ms)
 static std::atomic<double> g_fpHeldAt[2]{};       // the last time something was seen in the hand
 static constexpr int kFpJoints = 256;
 // A joint of an arm: Sam's place, the game's joint from it, world to its axes; where it went and its axes there. hand: 0, 1 for the hand's own.
@@ -43,6 +53,7 @@ static void FpArmsFind(uint8_t* skel, size_t n) {  // under g_fpSkinLock
                 g_fpSeg[i] = char(g); ++count[g]; if (g == 0 && legs.size() < 900) legs += " " + std::to_string(i) + ":" + t;
             }
         }
+        if (n > 58) Log("FPB joint 58 (the pod off his chest): %s", name[58].c_str());
         Log("FPB waist: hips %d, spine %d %d %d %d, bones with each %d %d %d %d %d, below the waist:%s", g_fpHips, g_fpSpine[1], g_fpSpine[2], g_fpSpine[3], g_fpSpine[4], count[0], count[1], count[2], count[3], count[4], all ? legs.c_str() : " NAMES NOT FOUND, no twist");
     }
     bool ok = true;
@@ -53,6 +64,8 @@ static void FpArmsFind(uint8_t* skel, size_t n) {  // under g_fpSkinLock
         a.upper = find("B_001_Arm"); a.fore = find("B_002_Arm"); a.hand = find("B_003_Hand"); a.index = find("H_040_Index"); a.middle = find("H_030_Middle"); a.pinky = find("H_010_Pinky"); a.side = h ? 1.0f : -1.0f;
         if (a.upper < 0 || a.fore < 0 || a.hand < 0 || a.index < 0 || a.middle < 0 || a.pinky < 0) { ok = false; continue; }
         std::vector<int> part(n, -1); std::string l;
+        // FP68: his clothes in the private room (the only ones with a joint for the handcuff) have a charm on the left bracelet, a joint without a parent that the game lets hang from its own hand (000 to 003 are the necklace)
+        const bool room_ = h == 0 && std::any_of(name.begin(), name.end(), [](const std::string& t) { return t.find("_Handhcuf") != std::string::npos; });
         for (size_t i = 0; i < n; ++i) {
             const int p = *reinterpret_cast<int16_t*>(j.data() + i * 0x10 + 8); const std::string& t = name[i];
             const bool made = t.find("_PRO") != std::string::npos; bool helper = false;
@@ -61,14 +74,15 @@ static void FpArmsFind(uint8_t* skel, size_t n) {  // under g_fpSkinLock
                 if (t.compare(0, s.size(), s)) continue;
                 if (t.find("_001_Arm") != std::string::npos) part[i] = 0;
                 else if (t.find("_002_Arm") != std::string::npos || t.find("_002_Elbow") != std::string::npos || t.find("_003_Hand") != std::string::npos) { part[i] = 1; helper = true; }
-            } else if (p >= 0 && p < int(i)) part[i] = part[p];
+            } else if (p >= 0 && p < int(i)) part[i] = part[p]; else if (room_ && p < 0 && t.find("_004_Cloth_PBD") != std::string::npos) part[i] = 2;
             if (part[i] < 0) continue;
             a.bones.push_back({int(i), part[i], helper});
             if (l.size() < 1400) l += " " + std::to_string(i) + ":" + t + (part[i] == 0 ? "(upper)" : part[i] == 1 ? "(fore)" : "(hand)");
         }
         Log("FPB %s arm, %zu bones:%s", h ? "right" : "left", a.bones.size(), l.c_str());
     }
-    g_fpArmsOk = ok;
+    g_fpArmsOk = ok; g_fpTwins.clear();
+    for (size_t i = 0; i < n; ++i) if (name[i].compare(0, 8, "JNT_L_H_") == 0) { const std::string t = "JNT_R_H_" + name[i].substr(8); for (size_t k = 0; k < n; ++k) if (name[k] == t) g_fpTwins.push_back({int(i), int(k)}); }
     if (!ok) Log("FPB Sam's arm bones were not found by name: his arms stay the game's");
 }
 // Under g_fpSkinLock, before anything else is done to the matrices.
@@ -92,7 +106,10 @@ static void FpArms(uint8_t* bytes, size_t n, const double* at, const float* rot,
     AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
     float back[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) back[r * 3 + c] = rot[c * 3 + r];
     bool any = false;
-    for (int h = 0; h < 2; ++h) {
+    struct { bool ok = false; float a0[9], p0[3], a1[9], p1[3]; } gun_;  // the weapon as the game has it and as it is drawn, from Sam's place
+    static struct { bool have = false; float v[9]; } spots[256];         // where the game's left hand holds each weapon: wrist, fingers, thumb in the weapon's own axes
+    static float grab = 0; bool onSpot = false;
+    for (int h : {1, 0}) {
         const FpArmSet& a = g_fpArm[h]; const float* hm = m + a.hand * 16;
         FpHandNow v{}; float ax[9];
         const float* gm = (turned ? game : m) + a.hand * 16;
@@ -101,6 +118,14 @@ static void FpArms(uint8_t* bytes, size_t n, const double* at, const float* rot,
         Turn(gm + 12, rot, v.off); Mul(ax, rot, v.ax);
         if (turned) { v.moved = true; Turn(hm + 12, rot, v.to); memcpy(v.d, B, 36); }
         v.t = now;
+        static fpladder::Ladder ladder; static struct { bool on = false, take = false; float w = 0; fpladder::Pose p; } rung[2];  // FP63
+        const bool climbs = g_fpAction.load() == 19;
+        if (climbs) {  // where the game's own hand rests is a rung
+            const float* q = turned ? game : m; fpladder::Pose p; float in_[3], ac[3], side[3] = {rot[0], rot[1], 0}; Norm(side);
+            for (int k = 0; k < 3; ++k) { p.wrist[k] = at[k] + v.off[k]; in_[k] = q[a.middle * 16 + 12 + k] - q[a.hand * 16 + 12 + k]; ac[k] = q[a.index * 16 + 12 + k] - q[a.pinky * 16 + 12 + k]; }
+            Turn(in_, rot, p.fingers); Turn(ac, rot, p.thumb); const bool had = ladder.ok; ladder.See(h, p, side, now);
+            static int says = 0; if (ladder.ok && !had && says++ < 40) Log("FPB ladder: rungs known, its lean %.3f %.3f %.3f", ladder.up[0], ladder.up[1], ladder.up[2]);
+        }
         FpJointNow js[64]; const size_t nj = std::min(a.bones.size(), size_t(64));
         for (size_t i = 0; i < nj; ++i) {
             const float* b = (turned ? game : m) + a.bones[i].bone * 16; float t[9]; FpJointNow& q = js[i]; q = FpJointNow{};
@@ -109,21 +134,71 @@ static void FpArms(uint8_t* bytes, size_t n, const double* at, const float* rot,
             for (int k = 0; k < 3; ++k) q.at[k] = at[k];
             Turn(b + 12, rot, q.off); q.hand = a.bones[i].part == 2 ? h : -1; q.t = now;
         }
-        const bool want = g_fpOn && g_fpArms && now - w.t < 0.25 && w.on[h];
+        const bool want = g_fpOn && g_fpArms && !g_fpArmsGame.load() && now - w.t < 0.25 && w.on[h];
         g_fpArmW[h] = g_fpOn ? std::clamp(g_fpArmW[h] + (want ? dt : -dt) * 5.0f, 0.0f, 1.0f) : 0.0f;
         if (g_fpArmW[h] > 0) {
             if (!any) { any = true; kp.own.resize(nb * 16); each([&](size_t i, float* x) { memcpy(kp.own.data() + i * 16, x, 64); }); }
             FpArmGoal g; FpArmMove mv;
             Turn(w.off[h], back, g.wrist); Turn(w.fingers[h], back, g.fingers); Turn(w.thumb[h], back, g.thumb);
             const float s = g_fpArmW[h]; g.weight = s * s * (3 - 2 * s);
-            if (h == 1 && w.aimW > 0) { g.aimW = w.aimW; float t[9]; MulT(B, w.aim, t); Mul(rot, t, t); Mul(t, back, g.aim); }
+            if (h == 0) {  // FP62: on the weapon the hand goes to the spot where the game's own hand holds it
+                const int kind = g_fpGunKind.load() & 255; const bool on = gun_.ok && kind && kind != 0x29 && XrSteady() && !g_fpGrip.load(); static int kindWas = 0; if (kind != kindWas) { kindWas = kind; grab = 0; }
+                if (gun_.ok && kind && w.aimed) {
+                    static float seen[9] = {}; static double since = 0; float n[9], d[3], in_[3], ac[3], gap = 0; const float* q = turned ? game : m;
+                    for (int k = 0; k < 3; ++k) { d[k] = v.off[k] - gun_.p0[k]; in_[k] = q[a.middle * 16 + 12 + k] - q[a.hand * 16 + 12 + k]; ac[k] = q[a.index * 16 + 12 + k] - q[a.pinky * 16 + 12 + k]; }
+                    Turn(in_, rot, in_); Turn(ac, rot, ac); for (int k = 0; k < 3; ++k) { n[k] = Dot(d, gun_.a0 + k * 3); n[3 + k] = Dot(in_, gun_.a0 + k * 3); n[6 + k] = Dot(ac, gun_.a0 + k * 3); }
+                    for (int k = 0; k < 9; ++k) gap = std::max(gap, std::fabs(n[k] - seen[k]) * (k < 3 ? 1.0f : 0.5f));
+                    if (gap > 0.012f) { memcpy(seen, n, 36); since = now; }
+                    else if (now - since > 0.35 && std::fabs(n[0]) < 0.25f && std::fabs(n[2]) < 0.30f && n[1] > -0.25f && n[1] < 0.75f) {
+                        const bool had = spots[kind].have; memcpy(spots[kind].v, n, 36); spots[kind].have = true; static int says = 0;
+                        if (!had && says++ < 60) Log("FPB left hand's spot on weapon %02x: {%.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff}", kind, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8]);
+                    }
+                }
+                grab = std::clamp(grab + (on && spots[kind].have ? dt : -dt) * 8.0f, 0.0f, 1.0f); onSpot = grab > 0.5f && w.aimed;
+                if (grab > 0 && gun_.ok && spots[kind].have) {
+                    float p[3], f[3], t[3], e = grab * grab * (3 - 2 * grab); Turn(spots[kind].v, gun_.a1, p); Turn(spots[kind].v + 3, gun_.a1, f); Turn(spots[kind].v + 6, gun_.a1, t); for (int k = 0; k < 3; ++k) p[k] += gun_.p1[k];
+                    Turn(p, back, p); Turn(f, back, f); Turn(t, back, t); Norm(f); Norm(t); Norm(g.fingers); Norm(g.thumb);
+                    for (int k = 0; k < 3; ++k) { g.wrist[k] += (p[k] - g.wrist[k]) * e; g.fingers[k] += (f[k] - g.fingers[k]) * e; g.thumb[k] += (t[k] - g.thumb[k]) * e; }
+                }
+            }
+            {   // a hand that closes on a ladder goes to the nearest rung, the way Sam's own holds it, and stays there while he moves
+                auto& u = rung[h]; const bool holds = climbs && (XrClimbHands() >> h & 1);
+                if (holds && !u.on && want) { double hand[3]; for (int k = 0; k < 3; ++k) hand[k] = at[k] + w.off[h][k]; u.take = ladder.Take(h, hand, u.p); static int says = 0; if (says++ < 200) Log("FPB %s hand closes on the ladder: %s", h ? "right" : "left", u.take ? "on a rung" : "no rung near"); }
+                u.on = holds && (u.on || want); float d[3], gap = 0; for (int k = 0; k < 3; ++k) { d[k] = float(u.p.wrist[k] - at[k]); gap += (d[k] - w.off[h][k]) * (d[k] - w.off[h][k]); }
+                if (u.w > 0 && gap > 0.6f * 0.6f) u.take = false;  // pulled off
+                u.w = std::clamp(u.w + (holds && u.take ? dt : -dt) * 9.0f, 0.0f, 1.0f);
+                if (u.w > 0 && gap < 1) {
+                    float p[3], f[3], t[3]; const float e = u.w * u.w * (3 - 2 * u.w); Turn(d, back, p); Turn(u.p.fingers, back, f); Turn(u.p.thumb, back, t); Norm(f); Norm(t); Norm(g.fingers); Norm(g.thumb);
+                    for (int k = 0; k < 3; ++k) { g.wrist[k] += (p[k] - g.wrist[k]) * e; g.fingers[k] += (f[k] - g.fingers[k]) * e; g.thumb[k] += (t[k] - g.thumb[k]) * e; }
+                }
+            }
+            if (h == 1 && w.aimW > 0) { g.aimW = w.aimW; float t[9], aim[9]; memcpy(aim, w.aim, 36);
+                AcquireSRWLockShared(&g_fpHeadLock); const auto rig = g_fpRig; ReleaseSRWLockShared(&g_fpHeadLock);
+                if (w.barOk && now - rig.t < 0.25) for (size_t i = 0; i < nj; ++i) if (a.bones[i].bone == rig.joint && js[i].t != 0) {  // from where the barrel is in this very frame, nothing eased: it cannot trail the hand
+                    float jx[9], gun[9], b0[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) jx[r * 3 + c] = js[i].back[c * 3 + r];
+                    Mul(rig.rot, jx, gun); if (Axes(gun + 3, gun + 6, b0)) MulT(b0, w.bar, aim);
+                }
+                MulT(B, aim, t); Mul(rot, t, t); Mul(t, back, g.aim); }
             if (FpArmSolve(m, a, g, &mv)) { v.moved = true; Turn(mv.to, rot, v.to); float t[9]; Mul(back, mv.d, t); Mul(t, rot, t); Mul(B, t, v.d); ++c_fpArms; }
         }
         for (size_t i = 0; i < nj && v.moved; ++i) {
             const float* b = m + a.bones[i].bone * 16; float t[9]; if (js[i].t == 0 || !Axes(b, b + 4, t)) continue;
             Mul(t, rot, js[i].ax); Turn(b + 12, rot, js[i].to); js[i].moved = true;
         }
+        if (h == 1) {
+            AcquireSRWLockShared(&g_fpHeadLock); const auto rig = g_fpRig; ReleaseSRWLockShared(&g_fpHeadLock);
+            for (size_t i = 0; i < nj; ++i) if (now - rig.t < 0.25 && a.bones[i].bone == rig.joint && js[i].t != 0) {
+                float jx[9], o[3]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) jx[r * 3 + c] = js[i].back[c * 3 + r];
+                gun_.ok = true; Mul(rig.rot, jx, gun_.a0); Turn(rig.rel, jx, o); for (int k = 0; k < 3; ++k) gun_.p0[k] = js[i].off[k] + o[k];
+                if (js[i].moved) { Mul(rig.rot, js[i].ax, gun_.a1); Turn(rig.rel, js[i].ax, o); for (int k = 0; k < 3; ++k) gun_.p1[k] = js[i].to[k] + o[k]; } else { memcpy(gun_.a1, gun_.a0, 36); memcpy(gun_.p1, gun_.p0, 12); }
+            }
+        }
         AcquireSRWLockExclusive(&g_fpHeadLock); g_fpHands[h] = v; for (size_t i = 0; i < nj; ++i) if (a.bones[i].bone < kFpJoints) g_fpJoints[a.bones[i].bone] = js[i]; ReleaseSRWLockExclusive(&g_fpHeadLock);
+    }
+    {   // the left hand closes round what it holds, like the right one round the weapon
+        static float shut = 0; const bool hold = g_fpOn && g_fpArmW[0] > 0.5f && now - g_fpHeldAt[1].load() < 0.5 && (g_fpGrip.load() || (XrSteady() && !onSpot));
+        shut = std::clamp(shut + (hold ? dt : -dt) * 7.0f, 0.0f, 1.0f);
+        if (any && shut > 0) { const bool good = FpArmMirror(m, g_fpArm[0], g_fpArm[1], g_fpTwins, shut * shut * (3 - 2 * shut)); static int says = 0; static bool was = true; if (good != was || !says) { was = good; if (says++ < 5) Log("FPB left hand closed like the right one: %s, %zu bones", good ? "yes" : "NO, the hands are not mirror images", g_fpTwins.size()); } }
     }
     if (any) { kp.put.resize(nb * 16); each([&](size_t i, float* x) { memcpy(kp.put.data() + i * 16, x, 64); }); kp.mats = bytes; }
 }
@@ -160,18 +235,33 @@ static void FpWithHand(double* p) {
     fparm::Turn(d, v.d, o);
     for (int k = 0; k < 3; ++k) p[k] = v.at[k] + v.to[k] + o[k];
 }
+// Does a place belong to what the right hand holds, and is that hand somewhere else than the game thinks?
+static bool FpByHand(const double* p) {
+    const FpHandNow v = FpHandGet(1);
+    if (!v.moved || Now() - v.t > 0.25) return false;
+    float d[3]; for (int k = 0; k < 3; ++k) d[k] = float(p[k] - v.at[k] - v.off[k]);
+    return fparm::Dot(d, d) < 1.2f * 1.2f;
+}
 // What a model hangs on. Every piece on Sam (gloves, cuffs, armour, hats, a gun in his hand) is an entity below his, placed by an
 // AttachToHelperMover (entity +0xb0): +0x48 the entity it moves, +0xb8 the one it follows (+0x20), +0x108 the joint in that one's
 // skeleton. Read live in FP28 (tools/live_watch.py): the numbers are those of Sam's 181 joints. Parts of a gun hang below the gun.
-struct FpHang { int joint = -1; bool weapon = false, loose = false, on = false, far_ = false; };  // joint: Sam's, -1 not known; on: below Sam and close to him; far_: below him, but a thing he pulls
+struct FpHang { int joint = -1, odr = 0; bool weapon = false, gun = false, loose = false, on = false, far_ = false; };  // joint: Sam's, -1 not known; on: below Sam and close to him; far_: below him, but a thing he pulls
 static uint8_t* FpExe() { static uint8_t* const b = reinterpret_cast<uint8_t*>(GetModuleHandleW(nullptr)); return b; }
+static void FpCockTick(uint8_t* rec); static void FpMagModel(uint8_t* mr, const FpPlace& at); static void FpMagWhere(uint8_t* mr, FpPlace& to); static void FpMagTick(uint8_t* sam, uint8_t* hold, uint8_t* rec);  // fp_mag.inc
+// The scanner: two entities of its own in Sam's weapon holder [Sam+0x54c8], the arm (+0x4c88, 0x20 into it) on Sam and the head (+0x4ca0) on the arm.
+static std::atomic<uint8_t*> g_fpOdrArm{nullptr}, g_fpOdrBody{nullptr};
+struct FpOdrNow { double t = 0; float from[3], to[3], b = 0; FpOdr o; };  // under g_fpHeadLock; from, to: its head, off Sam's place; b: the chest's turn
+static FpOdrNow g_fpOdrNow;
 static FpHang FpHangOfEntity(uint8_t* e) {
     FpHang r; uint8_t* up = nullptr, *mover = nullptr, *vt = nullptr, *sam = RpGetSam();
     if (!sam || !e || e == sam) return r;
+    { uint8_t* const arm = g_fpOdrArm.load(), *const body = g_fpOdrBody.load(), *q = e; for (int i = 0; arm && i < 4 && q && q != sam; ++i) { if (q == body) { r.odr = 2; break; } if (q == arm) { r.odr = 1; break; } if (!FpRead(&q, q + 0x70, 8)) break; } }
+    { int s = 0; if (FpRead(&vt, e, 8) && vt == FpExe() + 0x3df0420 && FpRead(&s, e + 0x3c0, 4) && s == 3) return r; }  // a magazine that fell is nobody's
     for (int i = 0; i < 6; ++i) {
         if (!FpRead(&vt, e, 8) || !FpRead(&up, e + 0x70, 8)) return r;
         if (!up) { r.loose = FpRead(&mover, e + 0xb0, 8) && !mover; return r; }
         r.weapon = r.weapon || vt == FpExe() + 0x3d9c860;  // DSWeaponEntity
+        if (i == 0) r.gun = r.weapon;  // the weapon itself, not a part below it
         if (up == sam) break;
         e = up;
     }
@@ -221,6 +311,43 @@ static bool FpAlongPut(uint8_t* mr, FpHat* moved) {
     FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; ++c_fpAlong;
     return true;
 }
+static bool FpOdrGet(FpOdrNow& n) { AcquireSRWLockShared(&g_fpHeadLock); n = g_fpOdrNow; ReleaseSRWLockShared(&g_fpHeadLock); return g_fpOn && Now() - n.t < 0.25; }
+// kind 1 the arm, 2 the head and what hangs on it. The head points where the game points it while it works.
+static bool FpOdrPlace(int kind, const FpPlace& g, FpPlace& o) {
+    FpOdrNow n; double s[3]; bool shown; if (!FpOdrGet(n) || !FpSamPos(s, &shown)) return false;
+    const auto yaw = [](const float* a, float by, float* r) { const float c = std::cos(by), q = std::sin(by), m[9] = {c, q, 0, -q, c, 0, 0, 0, 1}; FpMul3(a, m, r); };
+    float v[3], w[3]; for (int k = 0; k < 3; ++k) v[k] = float(g.p[k] - s[k]);
+    if (kind == 1) {
+        FpTurnNow t; o = g; if (FpTurnGet(t)) o = FpTurnPlace(t, g);
+        for (int k = 0; k < 3; ++k) v[k] = float(o.p[k] - s[k]);
+        n.o.Place(v, w); float a[9]; yaw(o.a, n.o.Turned(), a); memcpy(o.a, a, 36);
+    } else {
+        const float by = n.b * (1 - n.o.act), c = std::cos(by), q = std::sin(by); yaw(g.a, by, o.a);
+        for (int k = 0; k < 3; ++k) v[k] -= n.from[k];
+        w[0] = n.to[0] + c * v[0] - q * v[1]; w[1] = n.to[1] + q * v[0] + c * v[1]; w[2] = n.to[2] + v[2];
+    }
+    for (int k = 0; k < 3; ++k) o.p[k] = s[k] + w[k];
+    return true;
+}
+static bool FpOdrModel(uint8_t* mr, int kind) {
+    FpHat* moved = FpHatOf(mr, false); if (!moved && !(moved = FpHatOf(mr, true))) return false;
+    const FpPlace given = FpHatPlace(mr, moved); FpPlace to;
+    if (!FpOdrPlace(kind, given, to)) return false;
+    FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; return true;
+}
+// Once a frame, with the player's eyes off Sam's place.
+static void FpOdrTick(const float* eye, float gaze, float side, float dt) {
+    static FpOdr o; FpOdrNow n; uint8_t* sam = RpGetSam(), *hold = nullptr, *arm = nullptr, *body = nullptr; double s[3], a[3], b[3];
+    if (!sam || !FpRead(&hold, sam + 0x54c8, 8) || !hold || !FpRead(&arm, hold + 0x4c88, 8) || !FpRead(&body, hold + 0x4ca0, 8) || !arm || !body) { g_fpOdrArm = nullptr; g_fpOdrBody = nullptr; g_fpOdrAct = 0; return; }
+    arm -= 0x20; body -= 0x20; g_fpOdrArm = arm; g_fpOdrBody = body;
+    if (!FpRead(s, sam + 0xc8, 24) || !FpRead(a, arm + 0xc8, 24) || !FpRead(b, body + 0xc8, 24)) return;
+    float ar[3], bo[3]; double q = 0; for (int k = 0; k < 3; ++k) { ar[k] = float(a[k] - s[k]); n.from[k] = bo[k] = float(b[k] - s[k]); q += bo[k] * bo[k]; }
+    if (!(q < 9.0)) return;
+    FpTurnNow t; if (FpTurnGet(t)) { float v[3]; for (int k = 0; k < 3; ++k) v[k] = n.from[k] - t.from[k]; for (int c = 0; c < 3; ++c) bo[c] = t.to[c] + v[0] * t.b[c] + v[1] * t.b[3 + c] + v[2] * t.b[6 + c]; n.b = std::atan2(t.b[1], t.b[0]); }
+    const bool was = o.works; o.Step(bo, ar, eye, gaze, side, g_fpOdrView != 0, g_fpOdrDeg / 57.2958f, dt); o.Place(bo, n.to); n.o = o; n.t = Now(); g_fpOdrAct = o.act;
+    AcquireSRWLockExclusive(&g_fpHeadLock); g_fpOdrNow = n; ReleaseSRWLockExclusive(&g_fpHeadLock);
+    static int says = 0; if (was != o.works && says++ < 100) Log("FPB scanner %s; chest turned %.0f degrees, brought round %.0f", o.works ? "works" : "folded", n.b * 57.2958f, o.turn * 57.2958f);
+}
 // Which objects of the game an entity's drawing side holds (their types), for the log: what the message table at rep +0x208 points to.
 static std::string FpRepParts(uint8_t* rep) {
     std::string l; std::vector<uint8_t*> seen; uint8_t* p[8] = {}; char t[32];
@@ -246,6 +373,7 @@ static void FpRepPlace(uint8_t* rep) {
     uint8_t* e = *reinterpret_cast<uint8_t**>(rep + 0x80), *model = nullptr;
     if (!e || !FpRead(&model, e + 0xb8, 8) || model) return;
     const FpHang hang = FpHangOfEntity(e);
+    if (hang.odr) { FpPlace o; if (FpOdrPlace(hang.odr, r, o)) { memcpy(rep + 0xa0, &o, 60); ++c_fpRepMoves; return; } }
     if (hang.joint < 0) { FpTurnNow t; if (hang.on && FpTurnGet(t) && r.p[2] - t.at[2] >= 0.55) { const FpPlace o = FpTurnPlace(t, r); memcpy(rep + 0xa0, &o, 60); ++c_fpRepMoves; } return; }
     AcquireSRWLockShared(&g_fpHeadLock); const FpJointNow v = g_fpJoints[hang.joint]; ReleaseSRWLockShared(&g_fpHeadLock);
     if (!v.moved || Now() - v.t > 0.25) return;
@@ -261,8 +389,38 @@ static void FpRepPlace(uint8_t* rep) {
         Log("FPB hand thing without a model: entity type %llx below %llx, joint %d%s, %.0f cm from the joint, drawn by%s", (unsigned long long)(vt - FpExe()), (unsigned long long)(uvt ? uvt - FpExe() : 0), hang.joint, hang.weapon ? ", of a weapon" : "", std::sqrt(fparm::Dot(w, w)) * 100, FpRepParts(rep).c_str());
     }
 }
+// The rounds in the weapon in Sam's hand, read the way the game's own "may it reload" does (exe+0x27915e0, 0x29144f0): his weapon holder [Sam+0x54c8], in it
+// the slot in use (+0x1c78, 0x70 apart, the weapon's record at +0xd0), in that the magazine in use (+0x2f8, 0x40 apart): rounds u16 behind +0x50, how many it
+// takes at +0x58 behind +0x28. A type of 0 or 0x5d is no weapon. Spare rounds by kind: holder +0x1c7c, 20 bytes apart, kind at +0x21.
+static std::atomic<double> g_fpLouAsk{0};  // the game offers "Soothe Lou" (fp_grab.inc)
+static void FpPodTick();
+static void FpAmmoTick(uint8_t* sam) {
+    FpPodTick();
+    uint8_t *hold = nullptr, *rec = nullptr, *cfg = nullptr, *left = nullptr, slot = 0xff, type = 0, mag = 0xff, kind = 0; uint16_t n = 0; int full = 0, spare = -1;
+    const bool ok = sam && Now() - g_fpHeldAt[1].load() < 0.5 && FpRead(&hold, sam + 0x54c8, 8) && hold && FpRead(&slot, hold + 0x1c78, 1) && slot < 63 && FpRead(&rec, hold + 0xd0 + slot * 0x70, 8) && rec
+        && FpRead(&type, rec + 0x12, 1) && type && type != 0x5d && FpRead(&mag, rec + 0x2f8, 1) && mag < 8 && FpRead(&cfg, rec + mag * 0x40 + 0x28, 8) && cfg && FpRead(&left, rec + mag * 0x40 + 0x50, 8) && left
+        && FpRead(&full, cfg + 0x58, 4) && full > 0 && full <= 9999 && FpRead(&n, left, 2) && n <= 9999;
+    if (ok && FpRead(&kind, rec + mag * 0x40 + 0x21, 1) && !FpRead(&spare, hold + 0x1c7c + kind * 20, 4)) spare = -1;
+    {   // FP68: the strand is no weapon entity: nothing of it is seen in the hand, only the slot in use says so
+        uint8_t *h_ = nullptr, *r_ = nullptr, s_ = 0xff, t_ = 0; const bool in_ = sam && FpRead(&h_, sam + 0x54c8, 8) && h_ && FpRead(&s_, h_ + 0x1c78, 1) && s_ < 63 && FpRead(&r_, h_ + 0xd0 + s_ * 0x70, 8) && r_ && FpRead(&t_, r_ + 0x12, 1);
+        if (in_ && t_ == 0x29) { rec = r_; type = t_; }
+        static int was_ = -1, says_ = 0; const int now_ = in_ ? s_ << 8 | t_ : -1; if (now_ != was_ && says_++ < 200) { was_ = now_; Log("FPB slot in use: %d, type %02x", in_ ? s_ : -1, t_); }
+    }
+    { static double k_ = 0; if (rec && type && type != 0x5d) { g_fpGunKind = type; k_ = Now(); } else if (Now() - k_ > 0.5) g_fpGunKind = 0; }
+    XrSetStrand((g_fpGunKind.load() & 255) == 0x29); { const int k = g_fpGunKind.load() & 255; XrSetPlant(k == 0x31 || k == 0x34); XrSetSpray(k == 0x0c); } g_fpGunOut = ok; g_fpRounds = ok ? n : -1; XrSetAmmo(ok ? (g_fpMagNow.load() == 1 ? 0 : n) : -1, ok ? full : 0); FpMagTick(sam, hold, ok ? rec : nullptr); FpCockTick(ok ? rec : nullptr);
+    static int was = -2, says = 0; static uint8_t* recWas = nullptr; const int now = ok ? n : -1;
+    if ((now != was || (ok && rec != recWas)) && says++ < 300) { if (ok) Log("FPB ammo: %d of %d in the weapon (type %02x, slot %d, magazine %d), spare %d", n, full, type, slot, mag, spare); else Log("FPB ammo: no weapon with rounds in the hand"); }
+    static int kindWas = -1, kinds = 0; if (g_fpGunKind != kindWas && kinds++ < 200) { kindWas = g_fpGunKind; Log("FPB in the hand: type %02x%s", kindWas, ok ? "" : ", counts no rounds"); }
+    was = now; recWas = ok ? rec : nullptr;
+}
 // The gun in the hand, where the game has it; under g_fpHeadLock.
-static struct { double p[3]; int joint; double t; } g_fpHeldGun{};
+static struct { double p[3]; int joint; double t; double gp[3]; float a[9]; double at; } g_fpHeldGun{};  // gp, a, at: the weapon itself, a + 3 along its barrel, a + 6 up (read live 12-29)
+// The weapon in the right hand as the game holds it. False: none.
+static bool FpGunNow(double* p, float* a) {
+    AcquireSRWLockShared(&g_fpHeadLock); const auto g = g_fpHeldGun; const int hand = g.joint >= 0 && g.joint < kFpJoints ? g_fpJoints[g.joint].hand : -1; ReleaseSRWLockShared(&g_fpHeadLock);
+    if (g.at == 0 || Now() - g.at > 0.25 || hand != 1) return false;
+    memcpy(p, g.gp, 24); memcpy(a, g.a, 36); return true;
+}
 // Something by the gun that nothing in the game's records ties to it (what is loaded, a cable): it belongs to the hand when it keeps its place in
 // the hand's own axes while the hand moves. Only things without any mover of their own, only near a gun that is held. -1: no.
 static int FpLoose(uint8_t* mr, const FpHang& hang) {
@@ -342,9 +500,9 @@ static bool FpHandModel(uint8_t* mr, FpHang hang) {
         static std::atomic<uint8_t*> said{nullptr}; static std::atomic<int> says{0};
         if (said.exchange(mr) != mr && says++ < 60) Log("FPB weapon part %p is on Sam's joint %d, bones%s", mr, hang.joint, FpBonesOf(mr).c_str());
         const FpPlace g = FpHatPlace(mr, FpHatOf(mr, false));
-        if (v.hand >= 0) { AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpHeldGun.p, g.p, 24); g_fpHeldGun.joint = hang.joint; g_fpHeldGun.t = now; ReleaseSRWLockExclusive(&g_fpHeadLock); }
+        if (v.hand >= 0) { AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpHeldGun.p, g.p, 24); g_fpHeldGun.joint = hang.joint; g_fpHeldGun.t = now; if (hang.gun) { memcpy(g_fpHeldGun.gp, g.p, 24); memcpy(g_fpHeldGun.a, g.a, 36); g_fpHeldGun.at = now; } ReleaseSRWLockExclusive(&g_fpHeadLock); }
     }
-    if (!v.moved) return false;
+    if (!v.moved) { FpMagModel(mr, FpHatPlace(mr, FpHatOf(mr, false))); return false; }
     FpHat* moved = FpHatOf(mr, false);
     if (!moved && !(moved = FpHatOf(mr, true))) return false;
     const FpPlace given = FpHatPlace(mr, moved);
@@ -374,7 +532,12 @@ static bool FpHandModel(uint8_t* mr, FpHang hang) {
     if (v.t < want) ++c_fpHeldLate;
     FpPlace to; float o[3]; Mul(rot, v.ax, to.a); Turn(rel, v.ax, o);
     for (int k = 0; k < 3; ++k) to.p[k] = v.at[k] + v.to[k] + o[k];
-    FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; ++c_fpHeldMoves;
+    if (hang.gun && v.hand == 1) {
+        AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpRig.rot, rot, 36); memcpy(g_fpRig.rel, rel, 12); g_fpRig.joint = hang.joint; g_fpRig.t = now; memcpy(g_fpRig.p, to.p, 24); memcpy(g_fpRig.a, to.a, 36); g_fpRig.at = now;
+        const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockExclusive(&g_fpHeadLock);
+        if (w.barOk && w.aimW > 0.99f) { const uint32_t off = uint32_t(std::acos(std::clamp(Dot(to.a + 3, w.bar), -1.0f, 1.0f)) * 5729.58f); ++c_fpGunN; c_fpGunOff += off; if (off > c_fpGunMax) c_fpGunMax = off; c_fpGunAge += uint32_t(std::clamp(now - w.t, 0.0, 1.0) * 10000); }
+    }
+    FpMagWhere(mr, to); FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; ++c_fpHeldMoves; FpMagModel(mr, to);
     AcquireSRWLockExclusive(&lock);
     if (e->mr == mr) {
         FpDrawnCheck(mr, *e, to, now);
@@ -383,4 +546,43 @@ static bool FpHandModel(uint8_t* mr, FpHang hang) {
     }
     ReleaseSRWLockExclusive(&lock);
     return true;
+}
+// FP68: the BB's pod in the player's hands. While he soothes it the game hangs pod, fittings and baby on Sam's joint 58 instead of the chest's 5 (log 12-30). All of them
+// go along by the same way, so that the pod is where the hands that hold it are; let go of, it floats back to where the game has it.
+static constexpr int kFpPodJoint = 58;
+static struct { double pod[3], baby[3]; double podAt = 0, babyAt = 0; float off[3] = {}; } g_fpPod;  // under g_fpHeadLock; pod, baby: where the game has them
+static bool FpPodModel(uint8_t* mr, const FpHang& hang) {
+    if (!g_fpOn || hang.joint != kFpPodJoint || g_fpAction.load() != 5) return false;
+    FpHat* moved = FpHatOf(mr, false); if (!moved && !(moved = FpHatOf(mr, true))) return false;
+    const FpPlace given = FpHatPlace(mr, moved); FpPlace to = given; uint8_t *model = nullptr, *e = nullptr, *up = nullptr, *mover = nullptr, *vt = nullptr; const double now = Now();
+    if (FpRead(&model, mr + 0x20, 8) && model && FpRead(&e, model + 0x48, 8) && e && FpRead(&up, e + 0x70, 8) && up == RpGetSam() && FpRead(&mover, e + 0xb0, 8) && mover) FpRead(&vt, mover, 8);
+    AcquireSRWLockExclusive(&g_fpHeadLock);
+    if (vt == FpExe() + 0x3d0b140) { memcpy(g_fpPod.pod, given.p, 24); g_fpPod.podAt = now; } else if (vt == FpExe() + 0x3ded730) { memcpy(g_fpPod.baby, given.p, 24); g_fpPod.babyAt = now; }
+    for (int k = 0; k < 3; ++k) to.p[k] += g_fpPod.off[k];
+    ReleaseSRWLockExclusive(&g_fpHeadLock);
+    FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; return true;
+}
+static void FpPodTick() {  // game thread, once a frame
+    static float rel[2][3], w_ = 0; static int was = 0, says = 0; static double last = 0; const double now = Now(); const float dt = float(std::clamp(now - last, 0.0, 0.1)); last = now;
+    AcquireSRWLockShared(&g_fpHeadLock); const auto p = g_fpPod; const FpHandsWant h = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    const bool out = g_fpAction.load() == 5 && now - p.podAt < 0.4 && now - p.babyAt < 0.4, hands = now - h.t < 0.25;
+    if (!out) { was = 0; w_ = 0; XrSetPod(false, now - g_fpLouAsk.load() < 0.3, 0); if (p.off[0] || p.off[1] || p.off[2]) { AcquireSRWLockExclusive(&g_fpHeadLock); memset(g_fpPod.off, 0, 12); ReleaseSRWLockExclusive(&g_fpHeadLock); } return; }
+    double c[3]; for (int k = 0; k < 3; ++k) c[k] = (p.pod[k] + p.baby[k]) * 0.5;  // its middle
+    int near_ = 0; float gap[2] = {9, 9};
+    for (int s = 0; s < 2; ++s) if (hands && h.on[s]) { float d[3]; for (int k = 0; k < 3; ++k) d[k] = float(c[k] + p.off[k] - h.palm[s][k]); gap[s] = std::sqrt(fparm::Dot(d, d)); if (gap[s] < 0.27f) near_ |= 1 << s; }
+    XrSetPod(true, false, near_);
+    const int held = hands ? XrPodHeld() & (h.on[0] ? 3 : 2) & (h.on[1] ? 3 : 1) : 0; float off[3] = {}; int n = 0;
+    for (int s = 0; s < 2; ++s) if (held >> s & 1) {
+        if (!(was >> s & 1)) {  // taken at its side: the fist comes to rest on the glass, not in it
+            for (int k = 0; k < 3; ++k) rel[s][k] = float(c[k] + p.off[k] - h.palm[s][k]);
+            const float q = std::sqrt(rel[s][0] * rel[s][0] + rel[s][1] * rel[s][1]); if (q > 0.01f) { rel[s][0] *= 0.115f / q; rel[s][1] *= 0.115f / q; } rel[s][2] = std::clamp(rel[s][2], -0.08f, 0.08f); w_ = 0;
+            if (says++ < 200) Log("FPB pod: the %s hand has it, %.0f cm from its middle", s ? "right" : "left", gap[s] * 100);
+        }
+        for (int k = 0; k < 3; ++k) off[k] += float(h.palm[s][k] + rel[s][k] - c[k]); ++n;
+    }
+    float to[3]; if (n) { w_ = std::min(w_ + dt * 6.0f, 1.0f); for (int k = 0; k < 3; ++k) to[k] = off[k] / n; const float q = std::sqrt(fparm::Dot(to, to)); if (q > 0.7f) for (float& x : to) x *= 0.7f / q; for (int k = 0; k < 3; ++k) to[k] = p.off[k] + (to[k] - p.off[k]) * w_; }
+    else { const float e = std::exp(-dt / 0.25f); for (int k = 0; k < 3; ++k) to[k] = p.off[k] * e; }
+    AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpPod.off, to, 12); ReleaseSRWLockExclusive(&g_fpHeadLock);
+    static double told = 0; if (now - told > 0.5 && says++ < 200) { told = now; Log("FPB pod: %s%s, hands %.0f %.0f cm from its middle, moved %.0f %.0f %.0f cm from the game's place, that one %.2f high", held & 1 ? "left " : "", held & 2 ? "right" : held ? "" : "floats", gap[0] * 100, gap[1] * 100, to[0] * 100, to[1] * 100, to[2] * 100, c[2] - FpHeadGet().at[2]); }
+    was = held;
 }

@@ -12,6 +12,8 @@ struct FpRingRec { void* fx = nullptr; ULONGLONG at = 0, real = 0; void* vt = nu
 static FpRingRec g_fpRingRec[24];
 struct FpBeamRec { void* fx = nullptr; ULONGLONG at = 0, real = 0; void* vt = nullptr; double raw[3] = {}; double a[3], b[3], end[3]; float n[3], half, dotR, col[4]; bool dot; };
 static FpBeamRec g_fpBeamRec[16];
+struct FpSightRec { ULONGLONG at = 0; bool red = false; double c[3], to[3]; float u[3], v[3], ahead[3]; };  // the window: middle, half its width and height; what the reticle stands on
+static FpSightRec g_fpSightRec;
 static std::atomic<uint32_t> c_fpBeam[4]{};  // laser updates, switched on by the game, in this frame's picture, taken by the mod
 // The game's own on/off switch of an effect: bit 8 of its flags. A laser is still updated after aiming ends, with this bit cleared.
 static bool FpShownByGame(void* fx) { uint32_t f = 0; return FpRead(&f, static_cast<uint8_t*>(fx) + 0x28, 4) && (f & 0x100); }
@@ -122,6 +124,39 @@ static bool FpLineTake(void* fxp) {
     return ok;
 }
 
+// FP57: the pale fan along the path of the Bola gun's shot is a mesh the game makes itself (SimpleGeneratedMesh, prepare exe+0x365f4d0; d = object + 0x60:
+// points d+0x78 how many, d+0x80 where, 80 bytes each, place first as doubles in the world). It starts where the game's own Sam holds the gun. While the
+// game copies the points for the picture they start at the gun as it is seen; the shift is gone 15 m on, so the far end stays where the shot goes.
+static void FpWithHand(double* p);  // fp_hands.inc
+static bool FpByHand(const double* p);
+static bool FpGunNow(double* p, float* a);
+struct FpMeshKeep { uint8_t* at = nullptr; int n = 0; double own[256][3], put[256][3]; };
+static thread_local FpMeshKeep t_fpMesh;
+static void FpMeshCarry(uint8_t* d) {
+    FpMeshKeep& m = t_fpMesh; m.n = 0; m.at = nullptr;
+    int32_t n = 0; uint8_t* at = nullptr; double gun[3], v[3], to[3], off[3]; float ga[9];
+    if (g_rectsFor != 2 || !g_vr.load() || !d || !FpShownByGame(d) || !FpRead(&n, d + 0x78, 4) || n < 4 || n > 256 || !FpRead(&at, d + 0x80, 8) || !at || !FpRead(v, at, 24)) return;
+    if (!FpGunNow(gun, ga) || !FpByHand(v)) return;
+    static thread_local uint8_t all[256 * 80]; if (!FpRead(all, at, size_t(n) * 80)) return;
+    memcpy(to, v, 24); FpWithHand(to); double q = 0;
+    for (int k = 0; k < 3; ++k) { off[k] = to[k] - v[k]; q += off[k] * off[k]; if (!std::isfinite(off[k])) return; }
+    if (q > 2.0 * 2.0) return;
+    for (int i = 0; i < n; ++i) {
+        memcpy(m.own[i], all + size_t(i) * 80, 24); double l = 0;
+        for (int k = 0; k < 3; ++k) l += (m.own[i][k] - v[k]) * (m.own[i][k] - v[k]);
+        const double w = std::clamp(1.0 - std::sqrt(l) / 15.0, 0.0, 1.0);
+        for (int k = 0; k < 3; ++k) m.put[i][k] = m.own[i][k] + off[k] * w;
+        memcpy(at + size_t(i) * 80, m.put[i], 24);
+    }
+    m.at = at; m.n = n;
+    static ULONGLONG said = 0; static int says = 0; const ULONGLONG now = GetTickCount64();
+    if (now - said > 1500 && says < 60) { said = now; ++says; Log("FPB fan of the shot: %d points, from %.2f %.2f %.2f to the seen gun %.2f %.2f %.2f (%.0f cm), far end %.2f %.2f %.2f", n, v[0], v[1], v[2], to[0], to[1], to[2], std::sqrt(q) * 100, m.own[n - 1][0], m.own[n - 1][1], m.own[n - 1][2]); }
+}
+static void FpMeshBack() {  // the game's own numbers again, unless it has written new ones
+    FpMeshKeep& m = t_fpMesh; double v[3];
+    for (int i = 0; i < m.n; ++i) if (FpRead(v, m.at + size_t(i) * 80, 24) && !memcmp(v, m.put[i], 24)) memcpy(m.at + size_t(i) * 80, m.own[i], 24);
+    m.n = 0;
+}
 // The Bola gun's aiming line (DSBolagunEffectInstance, object = effect - 0x60): TargetLineStart +0x140, TargetLineEnd +0x158,
 // ProjectionStart +0x170 (doubles, world), settings +0xc8: BaseColor +0x40 x +0x60, OutTargetColor +0x50 x +0x64, Width +0x68, stencil value +0x6c, used +0x6d.
 static bool FpGunTake(void* fxp) {
@@ -202,7 +237,7 @@ static bool FpRingTake(void* fxp) {
     alpha = std::min(alpha, 1.0f);
     XrLines::Ring& g = r.g;
     g = {};
-    g.up[2] = 1; g.r = radius; g.height = std::max(1.5f, radius * 0.5f);
+    g.up[2] = 1; g.r = radius; g.height = std::max({1.5f, radius * 0.5f, std::min(radius * 1.2f, 7.0f)});  // a circle on a slope: its edge lies metres over or under the centre (FP51)
     float head[4]; FpShown(set + 0x90 / 4, S(0xf8), 0.9f, head);
     FpShown(set + 0xe0 / 4, S(0x10c), 0.9f, g.edge);
     FpShown(set + 0xa0 / 4, S(0xfc), 0.12f, g.fill);
@@ -218,13 +253,24 @@ static bool FpRingTake(void* fxp) {
 }
 
 static void FpWithHand(double* p);  // fp_hands.inc
+static bool FpByHand(const double* p);
 // Laser beams (LaserBeamInstance, object = effect - 0x60): start +0xd0, end +0xe8, end of the part that shows +0x100 (doubles, world),
 // the hit surface's direction +0x130, has a dot +0x140, settings +0xc0: BeamWidth +0x20, DotRadius +0x24, colour B G R A +0x50.
+static void FpMenuLight(const double* from, const double to[4][3], float grown) {  // FP64
+    static char me[4]; const ULONGLONG now = GetTickCount64(); g_fpLineAt = now; if (g_rectsFor != 2 || g_fpLineDepthN.load() < 3) return;
+    AcquireSRWLockExclusive(&g_fpLineLock);
+    for (int i = 0; i < 4; ++i) {
+        FpBeamRec b; b.fx = &me[i]; b.at = b.real = now; for (int k = 0; k < 3; ++k) { b.a[k] = from[k]; b.b[k] = b.end[k] = to[i][k]; b.n[k] = 0; } b.half = 0.0018f; b.dotR = 0; b.dot = false;
+        b.col[0] = 0.10f; b.col[1] = 0.62f; b.col[2] = 1.0f; b.col[3] = 0.55f * grown; *FpSlot(g_fpBeamRec, &me[i]) = b;
+    }
+    ReleaseSRWLockExclusive(&g_fpLineLock);
+}
 static bool FpBeamTake(void* fxp, ULONGLONG real = 0) {  // real: last seen by the game's own camera, 0 = now
-    if (!g_fpBeam || g_rectsFor != 2 || !g_poseValid || !g_vr.load() || !FpShownByGame(fxp)) return false;
+    if (g_rectsFor != 2 || !g_poseValid || !g_vr.load() || !FpShownByGame(fxp)) return false;
     uint8_t* obj = static_cast<uint8_t*>(fxp) - 0x60, *res = nullptr;
     double p[9]; uint8_t in[0x14], set[0x54], c[4]; float w, dotR; FpBeamRec b;
     if (!FpRead(p, obj + 0xd0, 72) || !FpRead(in, obj + 0x130, sizeof in) || !FpRead(&res, obj + 0xc0, 8) || !res || !FpRead(set, res, sizeof set)) return false;
+    if (!g_fpBeam && !FpByHand(p)) return false;  // FP57: the laser of a gun in the hand always goes with the hand, the game would start it where its own Sam holds the gun
     memcpy(b.raw, p + 3, 24); if (!FpRead(&b.vt, fxp, 8)) b.vt = nullptr;
     memcpy(&w, set + 0x20, 4); memcpy(&dotR, set + 0x24, 4); memcpy(c, set + 0x50, 4); memcpy(b.n, in, 12);
     ++c_fpBeam[2];
@@ -280,14 +326,14 @@ static void FpLineHold(bool may) {
     for (auto& L : g_fpLines) {
         if (!L.fx || now - L.real < 60) continue;
         uint8_t* fx = static_cast<uint8_t*>(L.fx); void* vt = nullptr; float fade = 0; struct { int32_t n, cap; void* p; } a{};
-        if (!may || now - L.real > 30000 || L.n <= 0 || !L.vt || !FpRead(&vt, fx, 8) || vt != L.vt || !FpShownByGame(fx) || !FpRead(&a, fx - 0x60 + 0x470, 16) || a.n != L.n || a.p != L.from || !FpRead(&fade, fx + 0x6e8, 4)) { if (now - L.real > 30000 || vt != L.vt) L.fx = nullptr; continue; }
+        if (!may || !g_fpRoute || now - L.real > 30000 || L.n <= 0 || !L.vt || !FpRead(&vt, fx, 8) || vt != L.vt || !FpShownByGame(fx) || !FpRead(&a, fx - 0x60 + 0x470, 16) || a.n != L.n || a.p != L.from || !FpRead(&fade, fx + 0x6e8, 4)) { if (now - L.real > 30000 || vt != L.vt) L.fx = nullptr; continue; }
         if (std::isfinite(fade)) L.fade = std::clamp(fade, 0.0f, 1.0f);
         L.at = now; any = true;
     }
     for (auto& r : g_fpRingRec) {
         if (!r.fx || now - r.real < 60) continue;
         uint8_t* fx = static_cast<uint8_t*>(r.fx); void* vt = nullptr; double c[3];
-        if (!may || now - r.real > 30000 || !r.vt || !FpRead(&vt, fx, 8) || vt != r.vt || !FpShownByGame(fx) || !FpRead(c, fx + 0xe0, 24) || memcmp(c, r.c, 24)) { if (now - r.real > 30000 || vt != r.vt) r.fx = nullptr; continue; }
+        if (!may || !g_fpRings || now - r.real > 30000 || !r.vt || !FpRead(&vt, fx, 8) || vt != r.vt || !FpShownByGame(fx) || !FpRead(c, fx + 0xe0, 24) || memcmp(c, r.c, 24)) { if (now - r.real > 30000 || vt != r.vt) r.fx = nullptr; continue; }
         r.at = now; any = true;
     }
     std::pair<void*, ULONGLONG> again[16]; int nAgain = 0;
@@ -313,7 +359,7 @@ static void FpLineGone(void* fx) {
 }
 // The dashes for one finished frame, nearest first, with the cameras that frame was drawn with.
 static void FpLineFill(XrLines& o, uint64_t serial) {
-    o.n = 0; o.gun.on = false; o.nRing = o.nBeam = 0;
+    o.n = 0; o.gun.on = o.sight.on = false; o.nRing = o.nBeam = 0;
     const ULONGLONG now = GetTickCount64();
     if (now - g_fpLineAt.load() > 200) return;
     const FpLineCam& f = g_fpLineCam[serial & 15];
@@ -335,6 +381,10 @@ static void FpLineFill(XrLines& o, uint64_t serial) {
             }
             if (za > 0.2f || zb > 0.2f) pick.push_back({d2, g});
         }
+    }
+    if (g_fpSightRec.at && now - g_fpSightRec.at <= 100 && g_fpLineDepthN.load() >= 3) {
+        const FpSightRec& g = g_fpSightRec; auto& q = o.sight; q.on = true; q.red = g.red; memcpy(q.u, g.u, 12); memcpy(q.v, g.v, 12); memcpy(q.ahead, g.ahead, 12);
+        for (int k = 0; k < 3; ++k) { q.c[k] = float(g.c[k] - o.cam[0].pos[k]); q.to[k] = float(g.to[k] - o.cam[0].pos[k]); }
     }
     if (g_fpGunLine.at && now - g_fpGunLine.at <= 100 && g_fpLineDepthN.load() >= 3) {
         const FpGunLine& g = g_fpGunLine;

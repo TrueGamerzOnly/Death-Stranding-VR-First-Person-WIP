@@ -102,6 +102,28 @@ static bool FpArmSolve(float* mats, const FpArmSet& a, const FpArmGoal& g, FpArm
     if (out) { memcpy(out->from, W0, 12); memcpy(out->to, W1, 12); memcpy(out->d, dh, 36); }
     return true;
 }
+// A hand closed like the other one: every finger bone of one gets the mirrored place and turn of its twin, in the axes of the hand itself (wrist to middle
+// finger, little finger to index). w: how much of it. False: the two hands are not built as mirror images.
+struct FpArmTwin { int bone, twin; };
+static bool FpArmMirror(float* mats, const FpArmSet& to, const FpArmSet& from, const std::vector<FpArmTwin>& twins, float w) {
+    using namespace fparm;
+    const auto frame = [&](const FpArmSet& a, float* f) { float in[3], ac[3]; for (int k = 0; k < 3; ++k) { in[k] = mats[a.middle * 16 + 12 + k] - mats[a.hand * 16 + 12 + k]; ac[k] = mats[a.index * 16 + 12 + k] - mats[a.pinky * 16 + 12 + k]; } return Axes(in, ac, f); };
+    float ft[9], ff[9], sign[3];
+    if (!frame(to, ft) || !frame(from, ff)) return false;
+    const auto over = [&](const float* v, float* o) { const float q[3] = {Dot(v, ff), Dot(v, ff + 3), -Dot(v, ff + 6)}; Turn(q, ft, o); };
+    for (int r = 0; r < 3; ++r) { float o[3], n[3]; memcpy(n, mats + to.hand * 16 + r * 4, 12); over(mats + from.hand * 16 + r * 4, o); if (!Norm(o) || !Norm(n)) return false; const float d = Dot(o, n); if (std::fabs(d) < 0.8f) return false; sign[r] = d < 0 ? -1.0f : 1.0f; }
+    if (sign[0] * sign[1] * sign[2] > 0) return false;
+    for (const FpArmTwin& b : twins) {
+        float* m = mats + b.bone * 16; const float* q = mats + b.twin * 16; float v[3], p[3], now[9], want[9], got[9], len[3];
+        for (int k = 0; k < 3; ++k) v[k] = q[12 + k] - mats[from.hand * 16 + 12 + k];
+        over(v, p);
+        for (int r = 0; r < 3; ++r) { memcpy(now + r * 3, m + r * 4, 12); len[r] = std::sqrt(Dot(now + r * 3, now + r * 3)); over(q + r * 4, want + r * 3); for (int k = 0; k < 3; ++k) want[r * 3 + k] *= sign[r]; if (!Norm(now + r * 3) || !Norm(want + r * 3)) return false; }
+        Mix(now, want, w, got);
+        for (int r = 0; r < 3; ++r) for (int k = 0; k < 3; ++k) m[r * 4 + k] = got[r * 3 + k] * len[r];
+        for (int k = 0; k < 3; ++k) { const float to_ = mats[to.hand * 16 + 12 + k] + p[k]; m[12 + k] += (to_ - m[12 + k]) * w; }
+    }
+    return true;
+}
 // From the grip pose (OpenXR: the palm's middle, -z towards the thumb, x out of the back of the right hand, into the left palm) to the
 // wrist and the hand's directions; hand 0 left, 1 right. x, y, z: the pose's axes, p its place.
 static inline void FpArmFromGrip(int hand, const float* x, const float* y, const float* z, const float* p, float back, float out, float* wrist, float* fingers, float* thumb) {

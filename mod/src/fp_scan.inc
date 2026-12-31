@@ -119,8 +119,23 @@ static void FpRumbleInstall() {
     if (s == MH_OK) s = MH_EnableHook(at);
     Log("FPB vibration: hook %s, strength %d%%", MH_StatusToString(s), g_fpBuzz);
 }
+// FP64: looking around in menus. The game has a switch "keep the last picture" (exe+0x1cd9180, its flag exe+0x6cdeae9, found 12-30 by comparing the running game with
+// and without a menu): a few frames after a menu has set it, no 3D is drawn any more. In first person it stays off, the menu lies over the world.
+static void (__fastcall* o_fpKeep)(bool) = nullptr;
+static void __fastcall H_FpKeep(bool on) {
+    const uintptr_t from = uintptr_t(_ReturnAddress()) - uintptr_t(g_base); const bool mine = on && g_fpLookOn && (g_fpOn || g_fpTerm || g_fpMenu) && g_vr.load() && g_module && *reinterpret_cast<int32_t*>(g_module + 0x20) <= 0;
+    static int says = 0, was = -1; const int is = (on ? 1 : 0) | (mine ? 2 : 0);
+    if (is != was && says++ < 200) Log("FPB the game %s its picture (from exe+0x%llx)%s", on ? "keeps" : "draws again, no longer keeps", (unsigned long long)from, mine ? ": not in first person, the world stays" : "");
+    was = is; g_fpWorld = mine; if (!mine) o_fpKeep(on);
+}
+static void FpKeepInstall() {
+    static const uint8_t code[] = {0x48, 0x83, 0xec, 0x28, 0x80, 0x3d}; uint8_t* at = g_base + 0x1cd9180;
+    if (memcmp(at, code, sizeof code) || at[11] != 0x74) { Log("FPB looking around in menus: the game's code is different, off"); return; }
+    MH_STATUS s = MH_CreateHook(at, reinterpret_cast<void*>(&H_FpKeep), reinterpret_cast<void**>(&o_fpKeep)); if (s == MH_OK) s = MH_EnableHook(at);
+    Log("FPB looking around in menus: hook %s", MH_StatusToString(s));
+}
 static void FpScanInstall() {
-    FpSendInstall(); FpRumbleInstall();
+    FpSendInstall(); FpRumbleInstall(); FpKeepInstall();
     void* fx[] = {(void*)&H_FpScanFx<0>, (void*)&H_FpScanFx<1>, (void*)&H_FpScanFx<2>, (void*)&H_FpScanFx<3>, (void*)&H_FpScanFx<4>, (void*)&H_FpScanFx<5>};
     void* tab[] = {(void*)&H_FpScanTab<0>, (void*)&H_FpScanTab<1>, (void*)&H_FpScanTab<2>};
     auto one = [](const FpScanFx& f, void* to, void** old) {

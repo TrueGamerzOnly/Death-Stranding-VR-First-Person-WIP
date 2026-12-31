@@ -1,64 +1,165 @@
 # Death Stranding VR: first person and hands (work in progress)
 
-A first person view and VR controller support for Death Stranding Director's Cut. It is built on [Death Stranding VR](https://github.com/scubasteve2365/DeathStrandingVR) by scubasteve2365, version 1.2, which makes the game run in VR in third person.
+Play Death Stranding Director's Cut in first person with your own hands. It is built on [Death Stranding VR](https://github.com/scubasteve2365/DeathStrandingVR) by scubasteve2365, version 1.2, which makes the game run in VR in third person. The hand moves are modeled on petonexus' [Death Stranding 2 VR mod](https://github.com/petonexus/ds2-vr).
 
 **[Download the latest version](https://github.com/TrueGamerzOnly/Death-Stranding-VR-First-Person-WIP/releases/latest)**
 
 **This is a test version.** Expect bugs. So far it has been played on one PC.
 
-## A new version is coming
-
-The next version adds many more hand moves, modeled on petonexus' [Death Stranding 2 VR mod](https://github.com/petonexus/ds2-vr): climbing ladders and ropes hand over hand, reloading, punching and throwing by hand, a HUD on your wrist and more. It comes out here once it has been tested in the headset.
-
-## What this version does
-
-- First person on foot: you look out of Sam's eyes, with his head and hair hidden
-- First person on bikes, and the view tilts with hills and bumps
-- VR controllers work as the gamepad, and you aim with your right hand
-- Sam's arms follow your hands
-- Reach behind your lower back and grip for your last tool or weapon. Keep holding for the wheel
-- Vibration in both controllers
-- Route line, laser beams and the Bola gun's line drawn for both eyes
-
-Less tested: first person in trucks, and grabbing packages with each hand (let go over your shoulder to put one on Sam's back).
-
 ## What you need
 
 - The Steam version of Death Stranding Director's Cut, game version 1.0.0.4
 - A PC VR headset with a 64-bit OpenXR runtime (SteamVR or Virtual Desktop's VDXR)
-- VR controllers or a gamepad
+- VR controllers. A gamepad works too, without the hand moves
 
 **Offline only.** Like the original, the mod blocks the game's network connections.
 
 ## Install
 
 1. Download the zip, right-click it and choose Extract All.
-2. Close the game. Double-click `Install Death Stranding VR.bat` in the extracted folder and type 1. It finds the game and copies two files into its folder. If you already have Death Stranding VR 1.2, this replaces it.
+2. Close the game. Double-click `Install Death Stranding VR.bat` in the extracted folder and type 1. It finds the game and copies two files into its folder. An older version, or Death Stranding VR 1.2, is replaced and your settings are kept.
 3. Start SteamVR or connect Virtual Desktop, then start the game from Steam.
-4. **Turn on first person:** hold both thumbsticks in for half a second to open the mod's menu, then set GENERAL > View to first person. The other settings are under 1ST PERSON.
+4. Hold both thumbsticks in for half a second to open the mod's menu. If you are in third person, set GENERAL > View to first person. All settings are listed under [Make it yours](#make-it-yours).
 
 To uninstall, run the same bat and type 2. To go back to the original mod, run the installer from its own download.
 
-## VR controller buttons in first person
+## Buttons
 
 | Control | What it does |
 |---|---|
 | Left trigger, or left grip | L2 (left hand, aim) |
 | Right trigger, or right grip | R2 (right hand, shoot) |
 | Right stick left / right | Turn |
-| Right stick up | R1 |
+| Right stick up | R1 (scan) |
 | Right stick down | L1. While you hold it down, the left stick is the D-pad |
-| Grip behind your lower back | Last tool or weapon. Held: the wheel |
 | A / B / X / Y | Cross / Circle / Square / Triangle |
-| Menu button | Options. Held: touch pad |
+| Menu button | Options: opens the map. Held: touch pad |
+
+## Hand moves
+
+Every button still works, so you only need the moves you like. To turn off the gestures, set GENERAL > Hand moves to Off.
+
+**Tools and weapons**
+
+| Do this | What happens |
+|---|---|
+| Grip behind your lower back | Last tool or weapon. Hold it for the weapon wheel |
+| Hold the left grip at your left hip | Item wheel |
+| Move your right hand while a wheel is open | Picks the item |
+| Point your right hand and pull the trigger | Shoots along the barrel. Hold the gun with both hands to steady it |
+| Left grip at your left hip with a gun out, then bring it to the gun | A new magazine |
+| Grip the magazine in the gun, or the charging handle | Pulls it out, or cocks an empty gun |
+| Swing your right arm and let go | Throws what you hold |
+| Hold out a ladder or anchor, push your hand down | Plants it. Point the anchor at the ground |
+| Right trigger with the repair spray | Sprays where the can points. Over your shoulder it repairs the load on your back |
+
+**Moving and cargo**
+
+| Do this | What happens |
+|---|---|
+| Close a hand on a package | Picks it up. Let go over your shoulder to put it on Sam's back |
+| Grip your backpack straps | Keeps your balance |
+| Grip the rungs or the rope | Climb hand over hand |
+| Swing your arms | Run |
+| Throw both arms up | Jump |
+| Close a hand on a vehicle | Get on. Then grip the handlebars or the wheel to steer |
+| Push the handlebars forward, or jerk them up | Boost, or jump |
+
+**Sam and the world**
+
+| Do this | What happens |
+|---|---|
+| Right hand to your ear | Scan |
+| Hand over your mouth | Hold your breath |
+| Shake your arms when BTs grab you | Fight free |
+| Punch | Punch |
+| Wave, or thumb up | Say hello, or give a like |
+| Left finger on your right wrist | Opens the map |
+| Both hands around the pod | Take out the BB, then rock it to soothe it |
+| Right hand on a terminal | Uses it |
+
+## Make it yours
+
+Hold both thumbsticks in for half a second to open the mod's menu. The first choice listed is the default.
+
+**Hat, hood, glasses and Sam's body** (1ST PERSON tab)
+
+| Setting | Choices |
+|---|---|
+| Hide Sam's head | Not hat, hood: you see his hat and hood around your view, and they move with your head. All: nothing on his head is shown. Off: nothing is hidden |
+| Glasses | On: the glasses he wears are in front of your eyes. Clear lenses: only the frame, without the tint. Off. Needs Hide Sam's head on Not hat, hood |
+| Hood and hat back | How far back they sit, 7 cm. Raise it to see more |
+| Calibrate body | Measures you in a T-pose, so that Sam's shoulders match yours |
+| Upper body | Shoulders: his chest follows your shoulders and your look. Look: only your look |
+| Sam's arms | Your hands, or The game's animations |
+
+To put on a hat or glasses, hold D-pad up in the game.
+
+**View and comfort**
+
+| Setting | Choices |
+|---|---|
+| View (GENERAL) | First person, or Third person |
+| Turning (GENERAL) | Smooth, or Snap in steps |
+| Turn speed | 120 degrees per second |
+| Head motion | All: the view moves with Sam's head. Most: without the shaking. Little: calmest |
+| Vehicles | First person, or Third person |
+| Vehicle tilt | All: the view tilts with hills and leaning. Up and down: no sideways leaning. Off: always level |
+| Eyes up, Eyes forward | Where your eyes sit in Sam's head |
+| Hide nearer than | Raise it if a collar or hood gets in the way |
+| Look around in menus | On, or Off for the game's still picture |
+
+**Hands, guns and cargo**
+
+| Setting | Choices |
+|---|---|
+| VR controls (GENERAL) | Our old ones: the controls on this page. Death Stranding 2 mod: laid out like that mod |
+| Hand moves (GENERAL) | On, or Off |
+| Balance | Any grip: closing a hand anywhere balances. Straps only: you must grab the backpack straps |
+| Grab packages | By hand, or The game's |
+| Tool rack | On: reach behind your lower back for tools. Off |
+| Aim with | Right hand, or Head |
+| Aiming line | On: a thin line from your hand while you aim. Off |
+| Two hands on a gun | Both aim, or Right hand aims |
+| Cock by hand | On, or Off |
+| Gun sights | Gun's own reticle, Red dot, or Game |
+
+**Scanner, HUD and picture**
+
+| Setting | Choices |
+|---|---|
+| Scanner (1ST PERSON) | In view while it works, or On the shoulder |
+| HUD | Follows head, Hidden, or Fixed in the room. Size, position and distance can be changed too |
+| HUD on the wrist, Wrist HUD size | On, 11 cm wide, or Off |
+| Picture (HUD) | Auto, Steady or Panel: how the HUD and menu are drawn. Try Steady if they stretch when you turn your head |
+| BTs (GRAPHICS) | Sharp, or Game. Only matters with DLSS |
+| Cloud sharpening, High-res textures (GRAPHICS) | Off, or On for a sharper picture |
+| Load best VR performance (GRAPHICS) | Sets the game's graphics for the highest frame rate |
+| Resolution, Stereo (GENERAL) | The picture size per eye, and Rebuilt Stereo for less load on the graphics card |
+
+The MENU tab moves and resizes the menu itself. Recenter and the third person settings are under GENERAL.
+
+## Good to know
+
+- Sam's arms follow your hands. Stamina, battery, likes and ammo are on his right wrist.
+- You can look around while the map and menus are open.
+- Glasses Sam wears sit in front of your own eyes. Too dark? Set 1ST PERSON > Glasses to Clear lenses.
+- Under 1ST PERSON there is Calibrate body: stand in a T-pose, and Sam's shoulders match yours.
+
+## Known problems
+
+- Trucks can show grey patches in the left eye.
+- The repair spray's mist is drawn a little to the right of where the can points. The repair goes where you aim.
+- Cutscenes and some close-ups use the game's own camera.
 
 ## Something not working?
 
-Open a report under [Issues](https://github.com/TrueGamerzOnly/Death-Stranding-VR-First-Person-WIP/issues) and attach `DeathStrandingVR.log` from the game folder, before you start the game again. Please report problems with this version here, not to the original mod's author.
+Open a report under [Issues](https://github.com/TrueGamerzOnly/Death-Stranding-VR-First-Person-WIP/issues) and attach `DeathStrandingVR.log` from the game folder, before you start the game again. Please report problems with this version here, not to the authors of the mods it builds on.
 
 ## Credits
 
 - **scubasteve2365**, author of [Death Stranding VR](https://github.com/scubasteve2365/DeathStrandingVR), which this is built on. To support that work, see the [original readme](README-original.md). It also has the performance tips and the steps for building from source.
+- **petonexus**, author of the [Death Stranding 2 VR mod](https://github.com/petonexus/ds2-vr). Many of the hand moves follow its design and documentation, written anew for the first game.
 - MinHook, the Khronos OpenXR loader and the others in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)
 
 MIT license, see [LICENSE](LICENSE). This is a fan mod, not made or approved by Kojima Productions or the game's publishers. It contains no game files.

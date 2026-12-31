@@ -76,5 +76,25 @@ int main(int, char** arg) {
         }
         Check(held && first < 40, "a gun in the hand is recognized, frames", first); Check(!near_, "a case on the hip next to it is not");
     }
+    {   // FP58: a left hand closed like the right one: hands built as mirror images, each moved somewhere else, the left one open
+        std::vector<float> h(20 * 16, 0.0f); FpArmSet L, R; L.hand = 0; L.middle = 1; L.index = 2; L.pinky = 3; R.hand = 10; R.middle = 11; R.index = 12; R.pinky = 13;
+        const float at[6][3] = {{0, 0, 0}, {0, 0.09f, 0}, {0.01f, 0.088f, 0.03f}, {0, 0.08f, -0.04f}, {0.03f, 0.12f, 0.02f}, {0.05f, 0.10f, 0.02f}}; float e1[3] = {0.3f, 0.5f, 0.81f}; Norm(e1);
+        for (int i = 0; i < 6; ++i) {
+            float r[9], x[3] = {0.2f, 0.9f, 0.1f}, y[3] = {0.1f * i, 0.2f, 1}; Axes(x, y, r); if (i > 3) { float b[9]; About(e1, 0.5f * i, b); Mul(r, b, r); }
+            float* q = h.data() + (10 + i) * 16, *l = h.data() + i * 16; q[15] = l[15] = 1;
+            for (int a = 0; a < 3; ++a) for (int k = 0; k < 3; ++k) { q[a * 4 + k] = r[a * 3 + k]; l[a * 4 + k] = -(k == 0 ? -r[a * 3 + k] : r[a * 3 + k]); }
+            for (int k = 0; k < 3; ++k) { q[12 + k] = at[i][k]; l[12 + k] = k == 0 ? -at[i][k] : at[i][k]; }
+        }
+        std::vector<float> want = h; float s[9]; const float e2[3] = {0.6f, 0, 0.8f}, e3[3] = {0, 0.6f, 0.8f}; About(e2, 1.1f, s);
+        const auto put = [&](std::vector<float>& v, int from, const float* d, float dx) { for (int i = from; i < from + 6; ++i) { float* m_ = v.data() + i * 16; for (int a = 0; a < 4; ++a) Turn(m_ + a * 4, d, m_ + a * 4); m_[12] += dx; } };
+        float s2[9]; About(e3, -0.7f, s2); put(want, 0, s, 0.4f); put(h, 0, s, 0.4f); put(h, 10, s2, -0.3f); put(want, 10, s2, -0.3f);
+        for (int i = 4; i < 6; ++i) { float b[9]; About(e2, 0.9f, b); float* m_ = h.data() + i * 16; for (int a = 0; a < 3; ++a) Turn(m_ + a * 4, b, m_ + a * 4); m_[13] += 0.05f; }
+        const std::vector<FpArmTwin> twins = {{4, 14}, {5, 15}}; std::vector<float> none = h, half = h;
+        const bool ok = FpArmMirror(h.data(), L, R, twins, 1), ok0 = FpArmMirror(none.data(), L, R, twins, 0); FpArmMirror(half.data(), L, R, twins, 0.5f);
+        float worst = 0; for (size_t i = 0; i < h.size(); ++i) worst = std::max(worst, std::fabs(h[i] - want[i]));
+        Check(ok && worst < 1e-4f, "left hand closed like the right one", worst);
+        Check(ok0 && std::fabs(none[4 * 16 + 13] - want[4 * 16 + 13]) > 0.02f && std::fabs(half[4 * 16 + 13] - (none[4 * 16 + 13] + want[4 * 16 + 13]) / 2) < 1e-4f, "  none of it, half of it");
+        for (int k = 0; k < 3; ++k) h[k] = -h[k]; Check(!FpArmMirror(h.data(), L, R, twins, 1), "  not built as mirror images: left alone");
+    }
     printf("%d failed\n", bad); return bad != 0;
 }
