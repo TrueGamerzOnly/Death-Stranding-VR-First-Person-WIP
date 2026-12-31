@@ -1,5 +1,11 @@
 # Death Stranding VR: first person and hands (work in progress)
 
+> [!IMPORTANT]
+> ## CONTROLS: read these before you play
+> **[Buttons](#buttons)** | **[Hand moves](#hand-moves)** | **[Left-handed](#left-handed)**
+>
+> Quick start: **hold both thumbsticks in** = the mod's menu. **Grip behind your lower back** = last weapon. **Left grip at your left hip** = item wheel. **Right hand to your ear** = scan.
+
 Play Death Stranding Director's Cut in first person with your own hands. It is built on [Death Stranding VR](https://github.com/scubasteve2365/DeathStrandingVR) by scubasteve2365, version 1.2, which makes the game run in VR in third person. The hand moves are modeled on petonexus' [Death Stranding 2 VR mod](https://github.com/petonexus/ds2-vr).
 
 **[Download the latest version](https://github.com/TrueGamerzOnly/Death-Stranding-VR-First-Person-WIP/releases/latest)**
