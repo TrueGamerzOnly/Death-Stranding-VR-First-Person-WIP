@@ -55,7 +55,7 @@ Every button still works, so you only need the moves you like. To turn off the g
 | Point your right hand and pull the trigger | Shoots along the barrel. Hold the gun with both hands to steady it |
 | Left grip at your left hip with a gun out, then bring it to the gun | A new magazine |
 | Grip the magazine in the gun, or the charging handle | Pulls it out, or cocks an empty gun |
-| Swing your right arm and let go | Throws what you hold |
+| Swing your right arm and let go | Throws what you hold. A grenade leaves your hand right away, as your hand moved |
 | Hold out a ladder or anchor, push your hand down | Plants it. Point the anchor at the ground |
 | Right trigger with the repair spray | Sprays where the can points. Over your shoulder it repairs the load on your back |
 
@@ -63,7 +63,8 @@ Every button still works, so you only need the moves you like. To turn off the g
 
 | Do this | What happens |
 |---|---|
-| Close a hand on a package | Picks it up. Let go over your shoulder to put it on Sam's back |
+| Close a hand on a package | Picks it up. Touch it and it stays in your hand just as you grabbed it, by a corner too. From further away it comes to your hand |
+| Let go of a package | Swing and let go: it flies and spins as your hand moved. Over your shoulder: onto Sam's back |
 | Reach down low near a chiral crystal, close your hand and pull | It turns to dust in your hand: collected |
 | Reach down low near sandalweed, close your hand and put it behind your lower back | Collects it |
 | Close your hand on a cryptobiote at its nest and put it behind your lower back | Collects it. The others wait a moment for your next grab |
@@ -82,6 +83,9 @@ Every button still works, so you only need the moves you like. To turn off the g
 | Right hand to your ear | Scan |
 | Hand over your mouth | Hold your breath |
 | Shake your arms when BTs grab you | Fight free |
+| Hand at your glasses or hat, hold A (right hand) or X (left hand) and close the grip | Takes them off. Open the grip behind your back on the left to put them away, anywhere else and they go back on |
+| Hand behind your back on the left, hold A or X and close the grip | The last thing you put away is in your hand. Open the grip at your face to wear it |
+| Hand behind your neck, hold A or X, close the grip and pull up over your head | Hood up, in any weather. From your head back pulls it down, but not in the rain |
 | Punch | Punch |
 | Wave, or thumb up | Say hello, or give a like |
 | Left finger on your right wrist | Opens the map |
@@ -111,13 +115,14 @@ Hold both thumbsticks in for half a second to open the mod's menu. The first cho
 | Left-handed | Off, or On: see [Left-handed](#left-handed). Needs a restart to turn on |
 | Hide Sam's head | Not hat, hood: you see his hat and hood around your view, and they move with your head. All: nothing on his head is shown. Off: nothing is hidden |
 | Glasses | On: the glasses he wears are in front of your eyes. Clear lenses: only the frame, without the tint. Off. Needs Hide Sam's head on Not hat, hood |
+| Hat, glasses, hood | By hand, or Off |
 | Mask visor | Off: clear view with the oxygen mask on, only the edge of its hood shows. On: you look through its dark visor |
 | Hood and hat back | How far back they sit, 7 cm. Raise it to see more |
 | Calibrate body | Measures you in a T-pose, so that Sam's shoulders match yours |
 | Upper body | Shoulders: his chest follows your shoulders and your look. Look: only your look |
 | Sam's arms | Your hands, or The game's animations |
 
-To put on a hat or glasses, hold D-pad up in the game.
+To put on a hat or glasses, hold D-pad up in the game. What you put behind your back comes back out by hand, see above.
 
 **View and comfort**
 
@@ -141,6 +146,8 @@ To put on a hat or glasses, hold D-pad up in the game.
 | Hand moves (GENERAL) | On, or Off |
 | Balance | Any grip: closing a hand anywhere balances. Straps only: you must grab the backpack straps |
 | Grab packages | By hand, or The game's |
+| Throw packages | By hand: it leaves your hand as you open it. Sam's throw: his own animation |
+| Hold packages | Where touched, or Sam's grip |
 | Tool rack | On: reach behind your lower back for tools. Off |
 | Aim with | Right hand, or Head |
 | Aiming line | On: a thin line from your hand while you aim. Off |

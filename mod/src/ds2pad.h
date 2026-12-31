@@ -27,7 +27,8 @@ struct Pose {
 struct Body { bool turned = false; float torso = 0, drop = 0.25f;  // FP69: which way the shoulders face in the room, how far they are under the eyes
     bool head = false, hand[2] = {}; float up = 0; Pose eyes, grip[2]; };  // up: the head against where it was recentred, metres
 //                          // OpenXR axes, one space
-struct World { bool low[2] = {}, leaf[2] = {}; int collect = 0, collects = 0;  // low: the hand is behind the lower back, rack or not; leaf: a plant is in it
+struct World { int gear = 0;  // FP86: 1 glasses on, 2 a hat on, 4 the hood is up, 8 they can be taken by hand, 16 something of it is put away behind the back
+    bool toss = false, low[2] = {}, leaf[2] = {}; int collect = 0, collects = 0;  // low: the hand is behind the lower back, rack or not; leaf: a plant is in it
       // the game offers a crystal or a plant (1) or a cryptobiote (2; 3: to eat, his health is low) right now; it takes one (1 with the right hand, 2 the left)
     bool spray = false; int sprayTo = 0; bool plant = false, gripped = false, strapOnly = false, pick[2] = {}, strand = false, lou = false, canLou = false, nearPod[2] = {}, nearMag = false, nearCock = false, armed = false, tips = false, panel = false, holds[2] = {}, over[2] = {}; int crouched = -1;
     // from the game's own player state (EDSPlayerActionStateExported, EDSPlayerActionFlagExported); false or -1 when it is not known
@@ -301,24 +302,30 @@ protected:
 namespace ds2 {
 // FP42: the hand moves of that mod on top of our own buttons (vrpad.h). Runs before our map: a grip that a move uses is taken out of r, and what
 // the moves press comes back to be added to our map's result. On foot, except steering. No move fires while a package is in that hand, but the swing.
-struct Add { uint16_t buttons = 0; float lt = 0, rt = 0; bool strap = false, steady = false, fist = false; bool climbs = false, raw = true, look = false, dodge = false, items = false, reload = false, cargo = false, boost = false, hop = false, still = false, noGrab = false, mag = false, out = false, cock = false, belt[2] = {}, grip[2] = {}, bar[2] = {}, pod[2] = {}, lull = false; int has = 0;  /* FP82: 1, 2: a crystal or plant is in the left, right hand; 4, 8: the game has just taken it; 16, 32: closed on a cryptobiote; 64, 128: puts it away; 256, 512: eats it */ int way = 0;  // reload, cargo, boost, hop: the game's own functions, no buttons
+struct Add { uint16_t buttons = 0; float lt = 0, rt = 0; bool strap = false, steady = false, fist = false; bool climbs = false, raw = true, look = false, dodge = false, items = false, reload = false, cargo = false, boost = false, hop = false, still = false, noGrab = false, mag = false, out = false, cock = false, belt[2] = {}, grip[2] = {}, bar[2] = {}, pod[2] = {}, lull = false; int wear[2] = {};  /* FP86: that hand has 1 the glasses, 2 the hat, 3 what was behind the back */ int has = 0;  /* FP82: 1, 2: a crystal or plant is in the left, right hand; 4, 8: the game has just taken it; 16, 32: closed on a cryptobiote; 64, 128: puts it away; 256, 512: eats it */ int way = 0;  // reload, cargo, boost, hop: the game's own functions, no buttons
      float mx = 0, my = 0; };  // fist: the left hand is closed on nothing to aim with
 struct Moves : Map {
     bool back[2] = {};      // in: the hand is behind the lower back, where our own weapon rack is
     bool thumbOff[2] = {};  // in: the controller feels no thumb
-    Add Do(VrRaw& r, double now, int mode, const Body& b, const World& w) {
-        Add o; const bool foot = mode == 1;
+    bool let[2] = {};       // out: a hand with a package opened (FP84)
+    bool flung = false;     // out: the swing that throws a grenade began (FP84)
+    bool lefty = false;     // in: the hands are swapped, the buttons are not
+    int laid[2] = {};       // out: what a hand had was let go of: 1 it is worn, 2 behind the back (FP86)
+    int hood = 0;           // out: 1 pulled up, 2 pulled down
+    Add Do(VrRaw& r, double now, int mode, const Body& b_, const World& w) {
+        Body b = b_; Add o; const bool foot = mode == 1;
         if (mode != was_) { const bool from = was_ >= 0; was_ = mode; hip_ = false; scan_ = draw_ = crouch_ = 0; x_ = a_ = l3_ = back_ = fight_ = 0; sign_[0] = sign_[1] = false; ear_[0].wait = ear_[1].wait = from && (ear_[0].at || ear_[1].at); for (auto& h : h_) h = Hand{}; swings_ = 0; }
         if (now - last_ > 0.2) { ear_[0] = ear_[1] = Ear{}; for (auto& h : h_) h = Hand{}; }
         const float dt = float(std::clamp(now - last_, 0.0, 0.1)); last_ = now;
-        const bool rise[2] = {Close(0, r.lg), Close(1, r.rg)};
+        bool rise[2] = {Close(0, r.lg), Close(1, r.rg)};
         for (int h = 0; h < 2; ++h) if (!shut_[h]) spent_[h] = false;
         for (int h = 0; h < 2; ++h) if (!shut_[h]) { held_[h] = 0; seat_[h] = false; }
         if (!w.bb) bbAt_ = 0; else if (!bbAt_) bbAt_ = now;
         if (mode == 3) { if (w.bars) Hold(b, r, rise, w, o); else Steer(b, r); if (level_ || w.bars) r.lg = r.rg = 0; Bars(b, now, dt, o); return o; }  // both hands on the wheel are no pedals
         level_ = bar_[0] = bar_[1] = false; turn_ = 0;
-        if (!foot) { if (mode == 0) Room(b, r, now, rise, w, o); compass_ = mouth_[0] = mouth_[1] = spreads_ = false; hang_[0] = hang_[1] = false; return o; }
-        if (w.ladder || w.rope) { Climb(b, r, now, rise, w, o); return o; }
+        if (!foot) { Unwear(); if (mode == 0) Room(b, r, now, rise, w, o); compass_ = mouth_[0] = mouth_[1] = spreads_ = false; hang_[0] = hang_[1] = false; return o; }
+        if (w.ladder || w.rope) { Unwear(); Climb(b, r, now, rise, w, o); return o; }
+        Wear(b, r, now, rise, w, o);
         hang_[0] = hang_[1] = false; err_ = 0; way_ = 0;
         const bool empty = !w.holds[0] && !w.holds[1];
         for (int h = 0; h < 2; ++h) {  // FP67: a hand closed on a vehicle gets on; closed still when he sits, it has the handlebar
@@ -438,7 +445,7 @@ struct Moves : Map {
 
 private:
     struct Hand {
-        bool have = false, fast = false, thumb = false; V at, v; float way = 0, ahead = 0; double low = -9, fist = 0, next = 0, swung = -9, keep = 0, up = 0; V rest;
+        bool have = false, fast = false, thumb = false, shut = false; V at, v; float way = 0, ahead = 0; double low = -9, fist = 0, next = 0, swung = -9, keep = 0, up = 0; V rest;
     } h_[2];
     // Ladders and ropes, hand over hand: a hand that closes holds on; what it is pulled down Sam goes up. The stick is pushed until his own place in
     // the game has followed, so it needs no speeds. The thumb's stick always wins.
@@ -691,6 +698,52 @@ private:
     }
     bool Grabs(double now) const { return grab_[0].on || grab_[1].on || now - pulled__ < 0.4; }  // the pull is no blow and no jump
     struct Grab { bool on = false, pull = false, deep = false, bug = false, eat = false, leaf = false; V eyes; float far_ = 0; int n = 0; double born = 0, shut = -9, x = 0, live = 0; } grab_[2]; double takenAt_[2] = {-9, -9}; double pulled__ = -9, kept__[2] = {-9, -9}; bool put_ = false;  // put_: the right hand has just put something away there: opened, it does not ask for the cargo list
+    // FP86: glasses and hat are taken off by closing the hand on them with its own button held (A right, X left; the user wants the button as a modifier only), and put away behind the back on the left; from
+    // there they come back the same way. Let go of (the grip opens) anywhere else they are where they came from. The hood: closed on behind the neck and up over the head = up, from the head back = down.
+    static bool LeftBack(const Body& b, int h) {
+        if (!b.head || !b.hand[h]) return false;
+        const V d = b.grip[h].p - b.eyes.p, f = b.turned ? V{std::sin(b.torso), 0, -std::cos(b.torso)} : Front(b); if (Len(f) < 0.5f) return false;
+        const float ahead = Dot(d, f), left = -Dot(d, Cross(f, {0, 1, 0}));
+        return ahead < -0.14f && ahead > -0.75f && left > -0.12f && left < 0.55f && d.y < -0.25f && d.y > -1.0f;
+    }
+    void Unwear() { gear_[0] = gear_[1] = Gear{}; key_[0] = key_[1] = true; mod_[0] = mod_[1] = false; }  // a button held meanwhile is no new press
+    void Wear(Body& b, VrRaw& r, double now, bool rise[2], const World& w, Add& o) {
+        for (int h = 0; h < 2; ++h) {
+            bool& key = (h == 1) != lefty ? r.a : r.x; Gear& g = gear_[h]; const bool down = key, press = down && !key_[h]; key_[h] = down;
+            const V at = Local(b, h); const bool seen = at.x < 8;
+            const float eyes = Len(at - V{0, -0.03f, -0.08f}), top = Len(at - V{0, 0.16f, 0.03f});
+            if (LeftBack(b, h)) { if (g.what && g.what <= 3 && now - behind_[h] > 0.35) tick[h] = true; behind_[h] = now; }
+            const bool behind = now - behind_[h] < 0.35;  // the headset loses the controller there
+            if (!down) mod_[h] = false;
+            if (!g.what) {
+                if (mod_[h]) key = false;  // pressed at one of them it is the modifier until it is let go, the game never sees it
+                if (!(press || (down && rise[h])) || spent_[h] || !(w.gear & 8) || w.holds[h] || (h && w.armed) || w.unsteady || w.bb || w.lou || ear_[1].held || (seen && ear_[h].at)) continue;
+                const bool up = (w.gear & 4) != 0, hat = (w.gear & 2) != 0;
+                if (behind) { if (w.gear & 16) g.what = 3; }
+                else if ((w.gear & 1) && eyes < 0.20f && (eyes <= top || !(hat || up))) g.what = 1;
+                else if (up && top < 0.27f && at.y > 0.02f) g.what = 5;
+                else if (hat && !up && top < 0.24f) g.what = 2;
+                else if (!up && at.z > 0.07f && at.z < 0.42f && std::fabs(at.x) < 0.28f && at.y > -0.45f && at.y < 0.03f) g.what = 4;
+                if (!g.what) continue;
+                key = false; mod_[h] = true; if (!rise[h]) { g = Gear{}; continue; }
+                spent_[h] = true; rise[h] = false; g.from = at; tick[h] = true; static const char* const kSay[5] = {"hand takes the glasses", "hand takes the hat", "hand takes what was behind the back", "hand at the hood behind the neck", "hand at the hood on the head"}; said = kSay[g.what - 1];
+            }
+            if (down) mod_[h] = true;
+            key = false;
+            if (!shut_[h]) {
+                if (g.what <= 3) {
+                    const bool face = seen && std::min(eyes, top) < 0.30f; laid[h] = g.what == 3 ? (face ? 1 : 2) : behind ? 2 : 1; tick[h] = true;
+                    said = laid[h] == 2 ? "  behind the back: put away" : g.what == 3 ? "  put on" : "  back where it was";
+                }
+                g = Gear{}; continue;
+            }
+            if (g.what == 4 && seen && at.y > -0.02f && at.y - g.from.y > 0.10f) { hood = 1; g.what = 6; tick[h] = true; said = "  hood pulled up"; }
+            if (g.what == 5 && seen && at.z > 0.10f && at.y < 0.08f && Len(at - g.from) > 0.12f) { hood = 2; g.what = 6; tick[h] = true; said = "  hood pulled down"; }
+            if (g.what <= 3) o.wear[h] = g.what;
+            b.hand[h] = false; (h ? r.rg : r.lg) = 0;  // no other move with this hand meanwhile
+        }
+    }
+    struct Gear { int what = 0; V from; } gear_[2]; bool key_[2] = {}, mod_[2] = {}; double behind_[2] = {-9, -9};  // what: 4 hood up, 5 hood down, 6 done, until the hand opens
     // In a private room: the right hand held out to a thing and closed takes it: 292 to 295 are Y, X, A and B there.
     void Room(const Body& b, VrRaw& r, double now, const bool rise[2], const World& w, Add& o) {
         if (rise[1] && w.room && !w.armed && !w.holds[1] && b.head && b.hand[1] && Place(b, 1).ahead > 0.36f) { static const uint16_t kB[4] = {0x8000, 0x4000, 0x1000, 0x2000}; roomB_ = w.room >= 292 && w.room <= 295 ? kB[w.room - 292] : uint16_t(0); room_ = now + 0.2; took_ = spent_[1] = tick[1] = true; said = "hand held out and closed: takes it"; }
@@ -726,7 +779,7 @@ private:
         if (!behind && !wound_) windAt_ = 0; else if (!windAt_) windAt_ = now;
         if (behind && !wound_ && !thrown_ && now - windAt_ > 0.12) { wound_ = true; tick[1] = true; said = "hand back over the shoulder with the weapon: ready to throw"; }
         if (wound_ && !shut) wound_ = false;
-        if (wound_ && Dot(h_[1].v, Front(b)) > 2.2f) { wound_ = false; thrown_ = std::max(now, pulled_ + 1.5); tick[1] = true; said = thrown_ > now ? "swung forward: throw, as soon as the game is over the early trigger" : "swung forward: throw"; }
+        if (wound_ && Dot(h_[1].v, Front(b)) > 2.2f) { wound_ = false; thrown_ = std::max(now, pulled_ + 1.5); tick[1] = flung = true; said = thrown_ > now ? "swung forward: throw, as soon as the game is over the early trigger" : "swung forward: throw"; }
         if (behind || wound_ || thrown_) { r.rg = r.rt = 0; }
         if (wound_ || (thrown_ && now - thrown_ < 0.5)) { o.lt = 1; o.look = true; }
         if (thrown_ && now >= thrown_ && now - thrown_ < 0.18) o.rt = 1;
@@ -835,7 +888,17 @@ private:
     // A package swung hard: the game's own swing (X). Let go of in it: held until the game's swing is at its height, then it flies.
     void Swing(int h, float grip, float trigger, const World& w, double now) {
         Hand& s = h_[h]; const bool closed = std::max(grip, trigger) > 0.4f;
-        if (!w.holds[h]) { s.keep = 0; s.swung = -9; s.fast = false; return; }
+        if (!w.holds[h]) { s.keep = 0; s.swung = -9; s.fast = s.shut = false; return; }
+        if (w.toss) {  // FP84: it leaves the hand when the hand opens, as fast as the hand is. Only a swing that stays closed is the game's own blow with it
+            if (s.shut && !closed && !w.over[h]) let[h] = true;
+            s.shut = closed; if (!s.have) return;
+            const bool quick = s.way >= 0.40f && Len(s.v) >= 3.5f;
+            if (quick && !s.fast && now >= s.next) { s.next = now + 0.9; s.swung = now; }
+            s.fast = quick;
+            if (!closed) s.swung = -9;
+            else if (s.swung > 0 && now - s.swung >= 0.25) { s.swung = -9; xFrom_ = now; x_ = now + 0.12; tick[h] = true; said = h ? "swing with the package, right" : "swing with the package, left"; }
+            return;
+        }
         if (!s.have) return;
         const bool fast = s.way >= 0.40f && Len(s.v) >= 3.5f;
         if (fast && !s.fast && now >= s.next) { s.next = now + 0.9; s.swung = now; xFrom_ = now; x_ = now + 0.12; tick[h] = true; said = h ? "swing with the package, right" : "swing with the package, left"; }

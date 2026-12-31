@@ -50,7 +50,34 @@ static void Fp66Test() {
     { Own g; g.mode = 0; g.w.room = 294; g.b.grip[1].p = {0.1f, 1.35f, -0.55f}; g.Run(0.3); Check(!(g.a.buttons & 0x1000), "in the room, hand held out: nothing yet"); g.r.rg = 1; g.Run(0.1); Check((g.a.buttons & 0x1000) != 0, "  closed: takes it"); g.Run(0.4); Check(!(g.a.buttons & 0x1000), "  once"); }
     { Own g; g.r.lg = 1; g.Run(0.3); g.w.seat[0] = true; g.Run(0.3); Check(!(g.a.buttons & 0x4000), "a hand that was closed before: nothing"); }
 }
-static void Fp80Test() {
+static void Fp86Test() {
+    printf("-- FP86: glasses, hat and hood by hand\n");
+    const V eyes{0, 1.55f, -0.10f}, top{0.03f, 1.78f, 0.0f}, neck{0.05f, 1.42f, 0.18f}, over{0.05f, 1.75f, -0.02f};
+    for (int h = 0; h < 2; ++h) { const float s = h ? 1.0f : -1.0f; const V back{h ? 0.05f : -0.15f, 0.98f, 0.28f}, face{0.08f * s, eyes.y, eyes.z};
+        const auto Mod = [&](Own& g, bool on) { (h ? g.r.a : g.r.x) = on; }; const auto Grip = [&](Own& g, bool on) { (h ? g.r.rg : g.r.lg) = on ? 1.0f : 0.0f; }; const auto Key = [&](Own& g, bool on) { if (on) { Mod(g, true); g.Run(0.1); } Grip(g, on); if (!on) { g.Run(0.05); Mod(g, false); } };
+        { Own g; g.w.gear = 8 | 1; g.Go(h, face, 0.3); g.all = 0; g.Run(0.2); Check(g.a.wear[h] == 0, h ? "right hand at the glasses, no button: nothing" : "left hand at the glasses, no button: nothing"); Key(g, true); g.Run(0.2); Check(g.a.wear[h] == 1 && !(g.all & 0xF000), "  its button held: has them, the game sees no button");
+          g.Go(h, {0.30f * s, 1.30f, -0.35f}, 0.3); Check(g.a.wear[h] == 1, "  held in front: still in the hand"); g.Go(h, back, 0.5); g.Run(0.1); Key(g, false); g.Run(0.05); Check(g.a.wear[h] == 0 && g.m.laid[h] == 2, "  let go behind the back on the left: put away"); g.Run(0.5); Check(!(g.all & 0xF03F), "  nothing else happened on the way");
+          g.m.laid[h] = 0; g.w.gear = 8 | 16; Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 3, "  button there again: out it comes"); g.Go(h, face, 0.5); Key(g, false); g.Run(0.05); Check(g.m.laid[h] == 1, "  let go at the face: worn"); }
+        { Own g; g.w.gear = 8 | 1; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); g.Go(h, {0.30f * s, 1.20f, -0.35f}, 0.3); Key(g, false); g.Run(0.05); Check(g.m.laid[h] == 1, "let go in front of him: back on the face"); }
+        { Own g; g.w.gear = 8 | 16; g.Go(h, back, 0.4); Key(g, true); g.Run(0.1); g.Go(h, {0.30f * s, 1.20f, -0.35f}, 0.4); Key(g, false); g.Run(0.05); Check(g.m.laid[h] == 2, "taken out and let go in front of him: put away again"); }
+        { Own g; g.w.gear = 8 | 1; g.Go(h, face, 0.3); g.all = 0; Mod(g, true); g.Run(0.4); Check(g.a.wear[h] == 0 && !(g.all & 0xF000), "the button alone at the glasses: takes nothing, the game sees nothing"); Mod(g, false); g.Run(0.1); Check(!(g.all & 0xF000), "  nor when it is let go");
+          Grip(g, true); g.Run(0.2); Check(g.a.wear[h] == 0, "the grip alone at the glasses: takes nothing"); }
+        { Own g; g.w.gear = 8 | 1; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); g.all = 0; Mod(g, false); g.Run(0.3); Check(g.a.wear[h] == 1, "taken, the button let go: the closed hand keeps it"); Mod(g, true); g.Run(0.1); Check(!(g.all & 0xF000), "  pressed again meanwhile: not the game's"); Grip(g, false); g.Run(0.1); Check(g.a.wear[h] == 0 && g.m.laid[h] == 1, "  the hand opens: let go of"); }
+        { Own g; g.w.gear = 8 | 1; g.m.back[h] = true; g.w.low[h] = true; g.w.gear = 8 | 16; g.Go(h, back, 0.4); g.all = 0; Key(g, true); g.Run(0.6); Check(g.a.wear[h] == 3 && !(g.all & 0xF) && (h ? g.o.rt : g.o.lt) < 0.1f, "behind the back with the button: no weapon wheel, no strap"); }
+        { Own g; g.w.gear = 8 | 1 | 2; g.Go(h, {top.x * s, top.y, top.z}, 0.3); Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 2, "both on, hand on top: the hat"); }
+        { Own g; g.w.gear = 8 | 1 | 2; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 1, "  hand at the eyes: the glasses"); }
+        { Own g; g.w.gear = 8; g.Go(h, face, 0.3); g.all = 0; Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 0 && (g.all & 0xF000), "nothing on: the button is the game's"); }
+        { Own g; g.w.gear = 8 | 1 | 2 | 16; g.all = 0; Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 0 && (g.all & 0xF000), "hand at the side: the button is the game's"); g.Go(h, face, 0.3); Check(g.a.wear[h] == 0, "  held on the way to the face: takes nothing"); Grip(g, false); g.Run(0.1); Grip(g, true); g.Run(0.1); Check(g.a.wear[h] == 1, "  closed there, button still held: takes them"); }
+        { Own g; g.w.gear = 1; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 0, "turned off: nothing"); }
+        { Own g; g.w.gear = 8 | 1; g.w.holds[h] = true; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); Check(g.a.wear[h] == 0, "a package in that hand: nothing"); }
+        { Own g; g.w.gear = 8; g.Go(h, {neck.x * s, neck.y, neck.z}, 0.3); g.all = 0; Key(g, true); g.Run(0.1); Check(g.m.hood == 0, "hand behind the neck: hood not up yet"); g.Go(h, {over.x * s, over.y, over.z}, 0.3); Check(g.m.hood == 1 && !(g.all & 0xF000), "  up over the head: hood up"); g.m.hood = 0; g.w.gear = 8 | 4; g.Go(h, {neck.x * s, neck.y, neck.z}, 0.3); Check(g.m.hood == 0, "  back with the button still held: not down again"); Key(g, false); g.Run(0.1);
+          g.Go(h, {over.x * s, over.y, over.z}, 0.3); Key(g, true); g.Run(0.1); Check(g.m.hood == 0, "hand on the raised hood: nothing yet"); g.Go(h, {neck.x * s, neck.y, neck.z}, 0.3); Check(g.m.hood == 2, "  drawn back: hood down"); }
+        { Own g; g.w.gear = 8 | 1; g.Go(h, face, 0.3); Key(g, true); g.Run(0.1); g.mode = 0; g.Run(0.1); Check(g.a.wear[h] == 0, "a menu or a scene comes: let go of"); g.mode = 1; g.Run(0.1); Check(g.a.wear[h] == 0, "  and not taken again by the same press"); }
+    }
+    { Own g; g.w.gear = 8 | 1; g.w.armed = true; g.Go(1, {0.08f, 1.55f, -0.10f}, 0.3); g.r.a = true; g.Run(0.1); g.r.rg = 1; g.Run(0.1); Check(g.a.wear[1] == 0, "a weapon in the right hand: nothing"); }
+    { Own g; g.w.gear = 8 | 1; g.m.lefty = true; g.Go(1, {0.08f, 1.55f, -0.10f}, 0.3); g.r.x = true; g.Run(0.1); g.r.rg = 1; g.Run(0.1); Check(g.a.wear[1] == 1, "left-handed: the swapped hand has the button of its own controller"); }
+    { Own g; g.w.gear = 8 | 1; g.Go(1, {0.14f, 1.56f, 0.07f}, 0.3); g.r.ry = 1; g.Run(0.2); g.r.a = true; g.Run(0.1); Check(g.a.wear[1] == 0 && (g.o.buttons & 0x1000), "at the ear with its D-pad: A is the wheel's"); }
+}static void Fp80Test() {
     printf("-- FP81: crystals, plants and cryptobiotes: closed on low down, pulled\n");
     const auto X = [](Own& g) { return (g.o.buttons & 0x4000) != 0; };
     const auto Shut = [](Own& g, int h, float v) { (h ? g.r.rg : g.r.lg) = v; };
@@ -164,6 +191,9 @@ static void MovesTest() {
     { Own g; g.r.rg = g.r.rt = 1; g.b.grip[1].p = {0.12f, 1.3f, -0.2f}; g.Run(0.2); g.all = 0; g.Go(1, {0.12f, 1.35f, -0.62f}, 0.6); Check(g.all == 0, "slowly: no punch"); }
     { Own g; g.w.holds[1] = true; g.r.rg = 1; g.b.grip[1].p = {0.3f, 1.6f, 0.2f}; g.Run(0.2); g.all = 0; g.Go(1, {0.2f, 1.3f, -0.6f}, 0.14); Check((g.all & 0x4000) != 0, "package swung: X"); g.r.rg = 0; g.Run(0.03); Check(g.o.rt == 1, "  let go in the swing: held on until its height"); g.Run(0.5); Check(g.o.rt == 0, "  then it flies"); }
     { Own g; g.w.holds[1] = true; g.r.rg = 1; g.Run(0.2); g.Go(1, {0.2f, 1.2f, -0.4f}, 0.5); g.all = 0; g.r.rg = 0; g.Run(0.05); Check(g.all == 0 && g.o.rt == 0, "package put down slowly: just let go"); }
+    { Own g; g.w.toss = g.w.holds[1] = true; g.r.rg = 1; g.b.grip[1].p = {0.3f, 1.6f, 0.2f}; g.Run(0.2); g.all = 0; g.Go(1, {0.2f, 1.3f, -0.6f}, 0.14); Check(!g.m.let[1], "thrown by hand: still closed, nothing yet"); g.r.rg = 0; g.Run(0.03); Check(g.m.let[1] && !g.m.let[0] && g.o.rt == 0, "  opened in the swing: let go at once"); g.Run(1); Check(!(g.all & 0x4000), "  and never Sam's own swing"); }
+    { Own g; g.w.toss = g.w.holds[1] = true; g.r.rg = 1; g.b.grip[1].p = {0.3f, 1.6f, 0.2f}; g.Run(0.2); g.all = 0; g.Go(1, {0.2f, 1.3f, -0.6f}, 0.14); g.Run(0.4); Check((g.all & 0x4000) != 0 && !g.m.let[1], "thrown by hand: a swing that stays closed is Sam's blow"); }
+    { Own g; g.w.toss = g.w.holds[1] = g.w.over[1] = true; g.r.rg = 1; g.Run(0.3); g.r.rg = 0; g.Run(0.1); Check(!g.m.let[1], "thrown by hand: over the shoulder it still goes to his back"); }
     { Own g; g.r.ly = 1; g.b.grip[0].p.y = g.b.grip[1].p.y = 0.95f; g.Run(0.1); g.all = 0; for (int i = 1; i <= 15; ++i) { g.b.grip[0].p.y = g.b.grip[1].p.y = 0.95f + i * 0.055f; g.One(); } g.Run(0.1); Check(g.all == 0x1000, "both arms thrown up while walking: jump"); }
     { Own g; g.r.ly = 1; g.Run(0.1); g.all = 0; for (int i = 0; i < 200; ++i) { const float s = std::sin(i * 0.0139f * 6.2832f * 1.4f) * 0.20f; g.b.grip[0].p = {-0.25f, 1.05f + s, -0.15f - s}; g.b.grip[1].p = {0.25f, 1.05f - s, -0.15f + s}; g.One(); } Check(g.all == 0x0040 && (g.o.buttons & 0x40), "arms swing as in a run: sprint (stick click), held"); bool held = true; for (int i = 200; i < 400; ++i) { const float s = std::sin(i * 0.0139f * 6.2832f * 1.4f) * 0.20f; g.b.grip[0].p = {-0.25f, 1.05f + s, -0.15f - s}; g.b.grip[1].p = {0.25f, 1.05f - s, -0.15f + s}; g.One(); held = held && (g.o.buttons & 0x40); } Check(held, "  without a gap"); g.Run(1.2); Check(g.o.buttons == 0, "  arms at rest: let go"); }
     { Own g; g.r.ly = 1; g.Run(0.1); g.all = 0; for (int i = 0; i < 300; ++i) { const float s = std::sin(i * 0.0139f * 6.2832f * 0.9f) * 0.12f; g.b.grip[0].p = {-0.25f, 0.85f + s, -0.05f - s}; g.b.grip[1].p = {0.25f, 0.85f - s, -0.05f + s}; g.One(); } Check(g.all == 0, "arms hanging in a walk: nothing"); }
@@ -281,7 +311,7 @@ static void MovesTest() {
     { Rig g; g.mode = 2; g.r.a = true; g.Run(0.1); g.r.a = false; g.Run(0.05); g.r.a = true; Check(g.Do(0.1) == 0x1000, "zipline: plain buttons"); g.r.a = false; g.b.grip[1].p = {0.14f, 1.56f, 0.07f}; g.Run(0.2); g.r.ry = 1; Check(g.Do(0.2) == 1, "  D-pad at the right ear"); }
     { Rig g; g.mode = 3; g.r.rt = 0.7f; g.r.lg = g.r.rg = 1; g.b.grip[0].p = {-0.2f, 1.2f, -0.4f}; g.b.grip[1].p = {0.2f, 1.2f, -0.4f}; g.Run(0.1); Check(g.o.rt == 0.7f && g.o.lt == 0 && g.o.lx == 0, "vehicle: the triggers are the pedals"); g.b.grip[0].p.y = 1.3f; g.b.grip[1].p.y = 1.1f; g.Run(0.1); Check(g.o.lx > 0.7f, "  right hand down: turns right"); g.r.lx = -0.5f; g.Run(0.05); Check(g.o.lx == -0.5f, "  the thumb wins"); }
     { Rig g; g.b.head = g.b.hand[0] = g.b.hand[1] = false; g.r.lg = 1; g.r.a = true; g.Run(0.1); Check(g.o.lt == 1 && g.o.buttons == 0x8000, "headset or hands not seen: the buttons still work"); }
-    Fp66Test();
+    Fp66Test(); Fp86Test();
     Fp73Wheel(); Fp73Rack(); Fp74Test(); Fp80Test(); Fp73Test(); Fp71Test();
     MovesTest();
     printf("%d failed\n", bad);

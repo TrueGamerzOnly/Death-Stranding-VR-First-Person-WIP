@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP83"
-#define MOD_VERSION_W L"1.2 FP82"
+#define MOD_VERSION "1.2 FP87"
+#define MOD_VERSION_W L"1.2 FP87"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -5979,7 +5979,7 @@ static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static std::atomic<bool> g_menuOpen{false}, g_padSwallow{false}, g_keysSwallow{false}, g_menuKeys{false};
 static std::atomic<bool> g_menuDs{false};  // the menu was last driven by a DualSense: show its button names
 static int g_menuTab = 0, g_menuRow = 0;
-enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
+enum Item { I_FPGEAR, I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPTOSS, I_FPTOUCH, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
 struct Tab { const wchar_t* name; std::vector<Item> items; };
 // Build 52 (Steve, 2026-11-29): player options only, no tab longer than the six rows the panel shows (no scrolling).
 // The test rows (occlusion culling, light tile lists, both eyes from one point) are gone from the menu; their lab commands stay.
@@ -5990,7 +5990,7 @@ struct Tab { const wchar_t* name; std::vector<Item> items; };
 // [VR] ShowTestTab=1 adds two tabs for headset testing: FIXES (the always-on fixes, snapshot) and TEST (the test rows).
 static const Tab kTabs[] = {
     {L"GENERAL", {I_RECENTER, I_VIEW, I_FPDS2, I_FPMOVES, I_FPSNAP, I_WORLDSCALE, I_PITCH, I_RES, I_STEREO}},
-    {L"1ST PERSON", {I_FPLEFT, I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
+    {L"1ST PERSON", {I_FPLEFT, I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPTOSS, I_FPTOUCH, I_FPGEAR, I_FPRACK}},
     {L"GRAPHICS", {I_BTSHARP, I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
     {L"HUD", {I_HUDMODE, I_FPWRIST, I_FPWRISTCM, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
     {L"MENU", {I_MSIZE, I_MX, I_MY, I_MDIST, I_CLOSE}},
@@ -6138,6 +6138,17 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
     case I_FPRACK:
         wcscpy_s(name, L"Tool rack"); wcscpy_s(value, g_fpRack ? L"On" : L"Off");
         swprintf_s(tip, L"First person with VR controllers: reach behind your lower back and close the grip for the last tool or weapon, or to put it away. Keep it closed there for the wheel, pick with the right stick.");
+        break;
+    case I_FPGEAR:
+        wcscpy_s(name, L"Hat, glasses, hood"); wcscpy_s(value, g_fpGearOn ? L"By hand" : L"Off");
+        break;
+    case I_FPTOUCH:
+        wcscpy_s(name, L"Hold packages"); wcscpy_s(value, g_fpTouchOn ? L"Where touched" : L"Sam's grip");
+        swprintf_s(tip, L"First person with VR controllers: Where touched keeps a package in your hand at the spot and angle you grabbed it. One you pull from further away always lies in Sam's grip.");
+        break;
+    case I_FPTOSS:
+        wcscpy_s(name, L"Throw packages"); wcscpy_s(value, g_fpToss ? L"By hand" : L"Sam's throw");
+        swprintf_s(tip, L"First person with VR controllers: By hand lets a package leave your hand the moment you open it, as fast as your hand moves. Sam's throw plays his own animation.");
         break;
     case I_FPGRAB:
         wcscpy_s(name, L"Grab packages"); wcscpy_s(value, g_fpGrab ? L"By hand" : L"The game's");
@@ -6587,6 +6598,9 @@ static void MenuChange(int dir) {
     case I_FPDS2: g_fpDs2 = !g_fpDs2; XrSetDs2(g_fpDs2 != 0); FpSave(); Log("SETTINGS VR controls: %s", g_fpDs2 ? "Death Stranding 2 mod" : "our old ones"); break;
     case I_FPWRISTCM: if (dir) { g_fpWristCm = std::clamp(g_fpWristCm + s, 5, 30); FpSave(); } break;
     case I_FPRACK: g_fpRack = !g_fpRack; FpSave(); Log("SETTINGS tool rack: %s", g_fpRack ? "on" : "off"); break;
+    case I_FPGEAR: g_fpGearOn = !g_fpGearOn; FpSave(); Log("SETTINGS hats, glasses and hood by hand: %s", g_fpGearOn ? "on" : "off"); break;
+    case I_FPTOUCH: g_fpTouchOn = !g_fpTouchOn; FpSave(); Log("SETTINGS packages held: %s", g_fpTouchOn ? "where touched" : "Sam's grip"); break;
+    case I_FPTOSS: g_fpToss = !g_fpToss; FpSave(); Log("SETTINGS throw packages: %s", g_fpToss ? "by hand" : "Sam's throw"); break;
     case I_FPGRAB: g_fpGrab = !g_fpGrab; FpSave(); Log("SETTINGS grab packages: %s", g_fpGrab ? "by hand" : "the game's"); break;
     case I_FPARMS: g_fpArms = !g_fpArms; FpSave(); Log("SETTINGS arms: %s", g_fpArms ? "your hands" : "the game's"); break;
     case I_FPHAND: g_fpHandAim = !g_fpHandAim; FpSave(); Log("SETTINGS aim with the %s", g_fpHandAim ? "right hand" : "head"); break;
@@ -8076,6 +8090,7 @@ static void SetEffectViewTables(int mode) {
 #include "fp_area.inc"
 #include "fp_grab.inc"
 #include "fp_collect.inc"
+#include "fp_gear.inc"
 #include "fp_mesh.inc"
 #include "fp_mag.inc"
 
@@ -8190,7 +8205,8 @@ static void Command(const std::string& line) {
     if (c == "headmask") { g_fpHeadMask = int(v) & 255; Log("LAB the head is drawn with mask %d", g_fpHeadMask.load()); return; }
     if (c == "flaglog") { g_fpFlagLog = v != 0; Log("LAB flag log %d", int(v)); return; }
     if (c == "btjit") { g_btJit = float(v); Log("LAB BT jitter sign %.1f", g_btJit); return; }
-    if (c == "fpgo") { double q[3]; if (sscanf(arg, "%lf %lf %lf", q, q + 1, q + 2) == 3) { memcpy(g_fpGo, q, 24); g_fpGoAsk = true; Log("LAB Sam to %.1f %.1f %.1f", q[0], q[1], q[2]); } return; }
+    if (c == "fpwear") { g_fpLabWear = atoi(arg); return; } if (c == "fphood") { g_fpLabHood = atoi(arg); return; } if (c == "fprain") { g_fpLabRain = atoi(arg); Log("LAB rain %d", g_fpLabRain.load()); return; }
+        if (c == "fpgo") { double q[3]; if (sscanf(arg, "%lf %lf %lf", q, q + 1, q + 2) == 3) { memcpy(g_fpGo, q, 24); g_fpGoAsk = true; Log("LAB Sam to %.1f %.1f %.1f", q[0], q[1], q[2]); } return; }
     // Own statement, not in the else-if chain below (that chain is at MSVC's nesting limit, C1061).
     if (c == "heldaspect") { XrSetHeldMenuAspect(int(v)); Log("LAB held game menu panel shape %d (0 = picture's own, 1 = 32:9 rule)", int(v)); Log("command: %s", line.c_str()); return; }
     if (c == "heldheight") { XrSetHeldMenuPanelHeight(std::clamp(int(v), 50, 600) / 100.0f); Log("LAB held game menu panel max height %d cm", int(v)); Log("command: %s", line.c_str()); return; }

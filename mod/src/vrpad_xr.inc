@@ -59,12 +59,16 @@ void XrSetSeat(bool l, bool r) { g_seatAt[0] = l ? NowUs() : 0; g_seatAt[1] = r 
 static std::atomic<int> g_roomFunc{0}; void XrSetRoom(int f) { g_roomFunc = f; g_roomAt = f ? NowUs() : 0; }
 bool XrLook() { return g_padLook.load(); }
 static std::atomic<bool> g_handLow[2]{}, g_handLeaf[2]{}; void XrSetLow(int h, bool low) { g_handLow[h] = low; } void XrSetLeaf(int h, bool leaf) { g_handLeaf[h] = leaf; }  // FP83
+static std::atomic<int> g_gearNow{0}, g_gearHeld[2]{}, g_gearLaid[2]{}, g_hoodPull{0};  // FP86
+void XrSetGear(int bits) { g_gearNow = bits; } int XrGearHeld(int h) { return XrRunning() ? g_gearHeld[h].load() : 0; } int XrGearLaid(int h) { return g_gearLaid[h].exchange(0); } int XrHoodPull() { return g_hoodPull.exchange(0); }
 static std::atomic<int> g_padHas{0}; int XrCollects() { return g_padHas.load(); }  // FP82
 int XrClimbHands() { return g_padClimb.load() >> 4 & 3; }  // 1 the left, 2 the right one holds a ladder or rope
 bool XrClimb(int* way, bool* raw) { const int c = g_padClimb.load(); *way = c & 4 ? 1 : c & 8 ? -1 : 0; *raw = (c & 2) != 0; return (c & 1) != 0; }
 bool XrPanelAsked() { return g_panelAsked.exchange(false); }
 bool XrTick(int h) { return g_padTick[h].exchange(false); }
 bool XrPackAsked(int h) { return g_packAsked[h].exchange(false); }
+static std::atomic<uint64_t> g_flungAt{0}; double XrFlung() { const uint64_t t = g_flungAt.load(); return t ? (NowUs() - t) / 1e6 : 99.0; }
+static std::atomic<bool> g_packToss{false}, g_packLet[2]{}; void XrSetToss(bool on) { g_packToss = on; } bool XrPackLet(int h) { return g_packLet[h].exchange(false); }  // FP84
 static std::atomic<float> g_buzz[2]{};
 // Left-handed: Sam is drawn as his mirror image, so his right hand is the player's left one. Everything after this file goes on speaking of Sam's hands.
 static std::atomic<bool> g_padLefty{false};
@@ -162,7 +166,7 @@ static void PadBody(ds2::Body& b, ds2::World& w, bool mirror = true) {  // mirro
     if (NowUs() - g_podAt.load() < 2000000) { const int k = g_podNow.load(); w.lou = k & 1; w.canLou = k & 2; w.nearPod[0] = k & 4; w.nearPod[1] = k & 8; }
     for (int h = 0; h < 2; ++h) { w.low[h] = g_handLow[h].load(); w.leaf[h] = g_handLeaf[h].load(); }
     w.gripped = NowUs() - g_grippedAt.load() < 500000; w.collect = NowUs() - g_collectAt.load() < 120000 ? g_collectKind.load() : 0;
-    w.strand = g_strandOut.load(); w.plant = g_plantOut.load(); w.spray = g_sprayOut.load(); w.sprayTo = NowUs() - g_sprayAt.load() < 150000 ? g_sprayTo.load() : 0; w.strapOnly = g_strapOnly.load();
+    w.strand = g_strandOut.load(); w.plant = g_plantOut.load(); w.spray = g_sprayOut.load(); w.sprayTo = NowUs() - g_sprayAt.load() < 150000 ? g_sprayTo.load() : 0; w.strapOnly = g_strapOnly.load(); w.toss = g_packToss.load(); w.gear = g_gearNow.load();
     if (NowUs() - g_bodyAt.load() < 300000) { b.turned = true; b.torso = flip ? -g_bodyYaw.load() : g_bodyYaw.load(); b.drop = g_bodyDrop.load(); }
     w.armed = (g_worldArmed.load() || w.strand) && !w.holds[1]; w.tips = g_worldTips.load(); w.panel = g_worldPanel.load(); w.crouched = g_worldCrouched.load(); w.mag = g_magState.load(); w.nearMag = g_magNear.load(); w.nearCock = g_cockNear.load(); w.rounds = PadRounds();
     AcquireSRWLockShared(&g_samLock); const auto s = g_samNow; ReleaseSRWLockShared(&g_samLock);
@@ -187,10 +191,13 @@ static ds2::Add PadMoves(ds2::Moves& m, VrRaw& r, int mode) {
     ds2::Body b; ds2::World w; PadBody(b, w);
     static bool felt[2] = {};  // a thumb was felt once: this controller has the sensors
     for (int h = 0; h < 2; ++h) { bool live = false; const bool on = PadBool(kAThumbL + PadReal(h), &live); felt[h] = felt[h] || on; m.thumbOff[h] = live && felt[h] && !on; m.back[h] = g_packBack[h].load(); }
+    m.lefty = g_padLefty.load();
     const ds2::Add a = m.Do(r, NowUs() / 1e6, mode, b, w);
+    if (m.hood) { g_hoodPull = m.hood; m.hood = 0; }
     if (m.said) { static int says = 0; if (says++ < 500) Log("MOVE %s", m.said); m.said = nullptr; }
+    if (m.flung) { m.flung = false; g_flungAt = NowUs(); }
     if (a.climbs) { static double at = 0; static int n = 0; const double now = NowUs() / 1e6; if (now - at > 0.1 && n < 600) { at = now; ++n; Log("CLIMB way %d, raw %d, height %.3f, action %d, hands %.2f %.2f, grips %.1f %.1f", a.way, a.raw ? 1 : 0, w.z, w.action, b.grip[0].p.y, b.grip[1].p.y, r.lg, r.rg); } }
-    for (int h = 0; h < 2; ++h) if (m.tick[h]) { m.tick[h] = false; g_padTick[h] = true; }
+    for (int h = 0; h < 2; ++h) { if (m.tick[h]) { m.tick[h] = false; g_padTick[h] = true; } if (m.let[h]) { m.let[h] = false; g_packLet[h] = true; } if (m.laid[h]) { g_gearLaid[h] = m.laid[h]; m.laid[h] = 0; } }
     return a;
 }
 static void PadSync() {  // XR thread, after xrWaitFrame
@@ -222,6 +229,7 @@ static void PadSync() {  // XR thread, after xrWaitFrame
     if (lefty && (mode == 0 || mode >= 3)) { std::swap(w.lt, w.rt); std::swap(w.lg, w.rg); }
     g_strapHeld = live ? (add.belt[0] ? 1 : 0) | (add.belt[1] ? 2 : 0) : 0;
     map.items = add.items; g_magHeld = live && add.mag; g_magPull = live && add.out; g_cockHeld = live && add.cock; g_podHeld = live ? (add.pod[0] ? 1 : 0) | (add.pod[1] ? 2 : 0) : 0; for (int h = 0; h < 2; ++h) g_barHeld[h] = live && add.bar[h];
+    for (int h = 0; h < 2; ++h) g_gearHeld[h] = live ? add.wear[h] : 0;
     g_padHas = live ? add.has : 0; g_padSteady = add.steady; g_padStill = add.still; g_padLook = add.look; g_padFunc = live ? (add.reload ? 1u : 0u) | (add.cargo ? 2u : 0u) | (add.boost ? 4u : 0u) | (add.hop ? 8u : 0u) | (add.noGrab ? 16u : 0u) : 0u; g_padClimb = add.climbs ? 1 | (add.raw ? 2 : 0) | (add.way > 0 ? 4 : add.way < 0 ? 8 : 0) | (add.grip[0] ? 16 : 0) | (add.grip[1] ? 32 : 0) : 0;
     VrPad p = theirs ? live ? PadDs2(map2, w, mode == 4 ? 0 : mode) : VrPad{} : ds2::Join(map.Step(w, NowUs() / 1e6, mode == 3 ? 1 : mode), add);
     if (!theirs && live && g_padMoves.load()) { static ds2::Pointer point; ds2::Body b; ds2::World pw; PadBody(b, pw, false); const bool was = point.on; point.Step(map.Wheel(), b, NowUs() / 1e6, p); if (point.tick) { point.tick = false; g_padTick[1] = true; } static int says = 0; if (point.on && !was && says++ < 100) Log("MOVE the right hand picks from the wheel"); }

@@ -96,5 +96,12 @@ int main(int, char** arg) {
         Check(ok0 && std::fabs(none[4 * 16 + 13] - want[4 * 16 + 13]) > 0.02f && std::fabs(half[4 * 16 + 13] - (none[4 * 16 + 13] + want[4 * 16 + 13]) / 2) < 1e-4f, "  none of it, half of it");
         for (int k = 0; k < 3; ++k) h[k] = -h[k]; Check(!FpArmMirror(h.data(), L, R, twins, 1), "  not built as mirror images: left alone");
     }
+    {   // spin: 0.3 rad in 0.05 s about an axis = 6 rad/s about it, whatever way the thing lay; and it moves a point the way the turn does
+        const float e[3] = {0.6f, 0, 0.8f}, e0[3] = {0, 0.6f, 0.8f}, pt[3] = {0.2f, -0.1f, 0.3f}; float a[9], r[9], b[9], w[3], p0[3], p1[3], small_[9]; About(e0, 0.9f, a); About(e, 0.3f, r); Mul(a, r, b); Spin(a, b, 0.05f, w);
+        Check(std::fabs(w[0] - 3.6f) < 1e-3f && std::fabs(w[1]) < 1e-3f && std::fabs(w[2] - 4.8f) < 1e-3f, "spin of a turning hand", w[2]);
+        About(e, 0.01f, small_); Mul(a, small_, b); Spin(a, b, 0.01f, w); Turn(pt, a, p0); Turn(pt, b, p1); const float v[3] = {w[1] * p0[2] - w[2] * p0[1], w[2] * p0[0] - w[0] * p0[2], w[0] * p0[1] - w[1] * p0[0]}; float off = 0; for (int k = 0; k < 3; ++k) off = std::max(off, std::fabs((p1[k] - p0[k]) / 0.01f - v[k]));
+        Check(off < 0.01f, "  a point on it goes where the turn takes it", off);
+        Spin(a, a, 0.05f, w); Check(Dot(w, w) < 1e-6f, "  still hand: none", Dot(w, w));
+    }
     printf("%d failed\n", bad); return bad != 0;
 }

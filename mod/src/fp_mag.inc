@@ -195,6 +195,14 @@ typedef void*(__fastcall* FnFpLaunch)(uint8_t* rec, const uint8_t* at, float* v,
 static void* __fastcall H_FpLaunch(uint8_t* rec, const uint8_t* at, float* v, float time, uint8_t a, uint32_t b) {
     const uint32_t from = uint32_t(static_cast<uint8_t*>(_ReturnAddress()) - g_base); uint8_t *wm = nullptr, *const mine = g_fpMagWeapon.load(), *const sam = RpGetSam();
     alignas(16) uint8_t to[0x40]; alignas(16) float w[4]; alignas(16) uint8_t d[0x80] = {};
+    const bool gun = mine && FpRead(&wm, rec + 0x308, 8) && wm == mine + 0x20;  // the launcher in his hand comes the same way
+    if (!gun && sam && g_fpOn && FpRead(to, at, 0x3c) && FpRead(w, v, 16)) {  // FP84: a grenade from the bare hand, swung by the player: from his hand, as fast as his hand was
+        double g[3], me[3]; memcpy(g, to, 24); double q = 99; if (FpRead(me, sam + 0xc8, 24)) { q = 0; for (int k = 0; k < 3; ++k) q += (g[k] - me[k]) * (g[k] - me[k]); }
+        AcquireSRWLockShared(&g_fpFlingLock); const auto f = g_fpFling; ReleaseSRWLockShared(&g_fpFlingLock);
+        const double ago = XrFlung(); const bool hand = g_fpToss && q < 2.5 * 2.5 && ago < 2.5 && Now() - f.t < 2.6 && f.top > 1.0f; static int says = 0;
+        if (q < 9 && says++ < 100) Log("FPB something thrown from %x (its weapon %p, in the hand %p), %.2f m from Sam: speed %.2f %.2f %.2f %.2f, time %.2f, %u %u; swung %.2f s ago, hand %.1f m/s (%.2f %.2f %.2f)%s", from, wm, mine, std::sqrt(q), w[0], w[1], w[2], w[3], time, a, b, ago, f.top, f.v[0], f.v[1], f.v[2], hand ? ": by the hand" : "");
+        if (hand) { for (int k = 0; k < 3; ++k) w[k] = f.v[k] * 2; memcpy(to, f.p, 24);  /* twice the hand: the game throws at 30 m/s, an arm in a room at 6 to 10 */ return o_fpLaunch(rec, to, w, time, a, b); }
+    }
     if ((from != 0x29177fc && from != 0x29192a1) || !mine || !sam || !FpRead(&wm, rec + 0x308, 8) || wm != mine + 0x20 || !FpRead(to, at, 0x3c) || !FpRead(w, v, 16)) return o_fpLaunch(rec, at, v, time, a, b);
     double p[3]; memcpy(p, to, 24); float s[3], was[3], now[3], e[3]; for (int k = 0; k < 3; ++k) s[k] = float(p[k]);
     uint8_t* const who = sam + 0x20; memcpy(d + 0x20, &who, 8); memcpy(d + 0x60, s, 12); memcpy(d + 0x70, w, 12); memcpy(was, w, 12);
@@ -209,6 +217,23 @@ static void* __fastcall H_FpLaunch(uint8_t* rec, const uint8_t* at, float* v, fl
     }
     return o_fpLaunch(rec, to, w, time, a, b);
 }
+// FP85: every weapon's step once a frame, exe+0x2916de0(weapon, dt): it launches as many as its data [weapon+0x338]+0x45c says. For a grenade Sam's movement counts it up
+// 0.6 s after the swing. Swung by the player it is counted here, at the moment his hand is fastest, and Sam's own one for it is left out.
+typedef void*(__fastcall* FnFpWeaponStep)(uint8_t* weapon, float dt); static FnFpWeaponStep o_fpWeaponStep = nullptr;
+static void* __fastcall H_FpWeaponStep(uint8_t* weapon, float dt) {
+    static std::atomic<uint8_t*> mine_{nullptr}; static double sent = -9; static int says = 0; static bool owed = false;  // owed: Sam's own launch for it is still to come (0.6 s after the swing, with the trigger 1.3 s)
+    uint8_t *data = nullptr, *owner = nullptr, *const sam = RpGetSam(); int n = 0; const double ago = XrFlung();
+    if (!g_fpOn || !g_fpToss || !sam || ago > 2.5 || !FpRead(&data, weapon + 0x338, 8) || !data || data == g_fpMagWeapon.load() || !FpRead(&owner, data + 0x300, 8) || (owner != sam && owner != sam + 0x20) || !FpRead(&n, data + 0x45c, 4)) return o_fpWeaponStep(weapon, dt);
+    uint8_t st[8] = {}, kind = 0; FpRead(st, data + 0x450, 8); FpRead(&kind, data + 0x12, 1);
+    if (says < 300) { static uint8_t* was = nullptr; static int nWas = -1; static uint8_t sWas = 0; if (was != data || n != nWas || st[4] != sWas) { was = data; nWas = n; sWas = st[4]; ++says; Log("FPB thrown weapon %p, kind %02x: %.3f s after the swing began, counter %d, state %u %u, flags %02x%02x%02x%02x", data, kind, ago, n, st[4], st[5], st[3], st[2], st[1], st[0]); } }
+    AcquireSRWLockShared(&g_fpFlingLock); const auto f = g_fpFling; ReleaseSRWLockShared(&g_fpFlingLock); const double now = Now();
+    if (mine_.load() == data && owed && now - sent < 2.5) {
+        if (n > 0 && now - sent > 0.1) { owed = false; const int none = 0; SIZE_T done = 0; WriteProcessMemory(GetCurrentProcess(), data + 0x45c, &none, 4, &done); if (says < 300) { ++says; Log("FPB grenade: Sam's own launch left out, %.2f s after the hand's", now - sent); } }
+    } else if (n == 0 && st[4] == 1 && st[5] == 1 && f.top > 1.0f && now - ago > sent && f.t > now - ago - 0.3 && (now - f.t > 0.04 || ago > 0.25)) {
+        const int one = 1; SIZE_T done = 0; if (WriteProcessMemory(GetCurrentProcess(), data + 0x45c, &one, 4, &done)) { mine_ = data; sent = now; owed = true; if (says < 300) { ++says; Log("FPB grenade: leaves the hand %.3f s after the swing began, hand %.1f m/s", ago, f.top); } }
+    }
+    return o_fpWeaponStep(weapon, dt);
+}
 static void __fastcall H_FpShot(uint8_t* gun) { uint8_t* const was = t_fpShot; t_fpShot = gun; o_fpShot(gun); t_fpShot = was; }
 static void FpShotInstall() {
     static const uint8_t add[16] = {0x40, 0x53, 0x55, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0x74, 0x24, 0x50, 0x48, 0x8d, 0x99, 0x18}, shot[8] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x10, 0x48};
@@ -221,6 +246,9 @@ static void FpShotInstall() {
     if (!memcmp(g_base + 0x294c9a0, pel, sizeof pel)) { v = MH_CreateHook(g_base + 0x294c9a0, reinterpret_cast<void*>(&H_FpPellets), reinterpret_cast<void**>(&o_fpPellets)); if (v == MH_OK) v = MH_EnableHook(g_base + 0x294c9a0); }
     void* const fly[5] = {reinterpret_cast<void*>(&H_FpFlying<0>), reinterpret_cast<void*>(&H_FpFlying<1>), reinterpret_cast<void*>(&H_FpFlying<2>), reinterpret_cast<void*>(&H_FpFlying<3>), reinterpret_cast<void*>(&H_FpFlying<4>)}; int ok = 0;
     for (int i = 0; i < 5; ++i) if (uint8_t* const at = g_base + kFpFly[i].rva; !memcmp(at, kFpFly[i].code, 12) && MH_CreateHook(at, fly[i], reinterpret_cast<void**>(&o_fpFlying[i])) == MH_OK && MH_EnableHook(at) == MH_OK) ++ok;
+    {   static const uint8_t stp[15] = {0x41, 0x56, 0xb8, 0xb0, 0x06, 0x01, 0x00, 0xe8, 0x34, 0xc5, 0x1e, 0x01, 0x48, 0x2b, 0xe0}; MH_STATUS q = MH_UNKNOWN;
+        if (!memcmp(g_base + 0x2916de0, stp, sizeof stp)) { q = MH_CreateHook(g_base + 0x2916de0, reinterpret_cast<void*>(&H_FpWeaponStep), reinterpret_cast<void**>(&o_fpWeaponStep)); if (q == MH_OK) q = MH_EnableHook(g_base + 0x2916de0); }
+        Log("FPB grenades by hand: hook %s", MH_StatusToString(q)); }
     static const uint8_t lau[14] = {0x4c, 0x8b, 0xdc, 0x55, 0x53, 0x57, 0x49, 0x8d, 0xab, 0xb8, 0xfe, 0xff, 0xff, 0x48}; MH_STATUS w = MH_UNKNOWN;
     if (!memcmp(g_base + 0x291a750, lau, sizeof lau)) { w = MH_CreateHook(g_base + 0x291a750, reinterpret_cast<void*>(&H_FpLaunch), reinterpret_cast<void**>(&o_fpLaunch)); if (w == MH_OK) w = MH_EnableHook(g_base + 0x291a750); }
     Log("FPB shots from the barrel: hooks %s %s %s, %d of 5 for things that fly, launcher %s", MH_StatusToString(s), MH_StatusToString(t), MH_StatusToString(v), ok, MH_StatusToString(w));

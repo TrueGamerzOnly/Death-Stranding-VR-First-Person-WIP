@@ -24,6 +24,13 @@ static inline bool Axes(const float* a, const float* b, float* o) {
     Cross(r, r + 3, r + 6); memcpy(o, r, 36);
     return true;
 }
+// How fast something turns, rad/s about the world's axes: its axes before and dt seconds later.
+static inline void Spin(const float* a, const float* b, float dt, float* w) {
+    float R[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) R[r * 3 + c] = a[r] * b[c] + a[3 + r] * b[3 + c] + a[6 + r] * b[6 + c];
+    w[0] = (R[5] - R[7]) / 2; w[1] = (R[6] - R[2]) / 2; w[2] = (R[1] - R[3]) / 2;
+    const float s = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]), c = (R[0] + R[4] + R[8] - 1) / 2, f = s > 1e-4f ? std::atan2(s, c) / s : 1;
+    for (int k = 0; k < 3; ++k) w[k] *= dt > 0 ? f / dt : 0;
+}
 static inline void About(const float* e, float ang, float* o) {  // the turn about axis e
     const float c = std::cos(ang), s = std::sin(ang), q = 1 - c, x = e[0], y = e[1], z = e[2];
     const float r[9] = {c + x * x * q, x * y * q + z * s, x * z * q - y * s, x * y * q - z * s, c + y * y * q, y * z * q + x * s, x * z * q + y * s, y * z * q - x * s, c + z * z * q};

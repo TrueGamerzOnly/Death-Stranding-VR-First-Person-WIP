@@ -511,7 +511,33 @@ static void FpDrawnCheck(uint8_t* mr, FpHeldRec& e, const FpPlace& at, double no
         }
     }
 }
+// FP85: a package taken where the hand touched it. What it was like when the hand closed: the package's place and those of the hand's joints as drawn; while it is
+// held it is drawn like that against the hand, not in Sam's own grip.
+
+struct FpTouchShot { uint32_t id = 0; double t = -9; FpPlace pack{}; int n = 0; struct J { int bone; double p[3]; float ax[9]; } j[32]; };
+struct FpTouchHold { uint32_t id = 0; uint8_t* rec = nullptr; double t = 0; bool on = false, tested = false; FpPlace seen{}; double seenAt = -9; FpTouchShot s; };
+static SRWLOCK g_fpTouchLock = SRWLOCK_INIT; static FpTouchShot g_fpTouchShot[2]; static FpTouchHold g_fpTouch[2];
+// FP85: how far the hand was from the package's own box (what is seen of it: +0x10 its model file, there +0xb0 the low corner and +0xc0 the high one, in the package's axes); 0 = inside, 9 = no box
+static float FpTouchGap(const FpTouchShot& s, const uint8_t* vis, float size[3], float to[3]) {  // to: from the nearest part of the hand to the box, world
+    uint8_t* shape = nullptr; float b[8]; if (!FpRead(&shape, vis + 0x10, 8) || !shape || !FpRead(b, shape + 0xb0, 32)) return 9;
+    for (int k = 0; k < 3; ++k) { size[k] = b[4 + k] - b[k]; if (!(size[k] > 0.02f && size[k] < 3.0f) || !(std::fabs(b[k]) < 3)) return 9; }
+    float best = 9;
+    for (int i = 0; i < s.n; ++i) {
+        float q = 0, d[3]; for (int r = 0; r < 3; ++r) { float x = 0; for (int k = 0; k < 3; ++k) x += float(s.j[i].p[k] - s.pack.p[k]) * s.pack.a[r * 3 + k]; d[r] = x < b[r] ? b[r] - x : x > b[4 + r] ? b[4 + r] - x : 0; q += d[r] * d[r]; }
+        if (std::sqrt(q) < best) { best = std::sqrt(q); fparm::Turn(d, s.pack.a, to); }
+    }
+    return best;
+}
+static void FpTouchSnap(int h, uint32_t id, const uint8_t* rec) {  // game thread: the package this hand would take now
+    FpTouchShot s; s.id = id; s.t = Now(); memcpy(&s.pack, rec + 0x38, 60);
+    AcquireSRWLockShared(&g_fpHeadLock);
+    for (int i = 0; i < kFpJoints && s.n < 32; ++i) { const FpJointNow& v = g_fpJoints[i]; if (v.hand != h || !v.moved || s.t - v.t > 0.25) continue; auto& j = s.j[s.n++]; j.bone = i; for (int k = 0; k < 3; ++k) j.p[k] = v.at[k] + v.to[k]; memcpy(j.ax, v.ax, 36); }
+    const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    { double best = 9; int at = 0; for (int i = 0; i < s.n; ++i) { double q = 0; for (int k = 0; k < 3; ++k) q += (s.j[i].p[k] - w.palm[h][k]) * (s.j[i].p[k] - w.palm[h][k]); if (q < best) { best = q; at = i; } } if (at) std::swap(s.j[0], s.j[at]); }
+    AcquireSRWLockExclusive(&g_fpTouchLock); g_fpTouchShot[h] = s; ReleaseSRWLockExclusive(&g_fpTouchLock);
+}
 static bool FpHandModel(uint8_t* mr, FpHang hang) {
+
     using namespace fparm;
     static FpHeldRec recs[256]; static SRWLOCK lock = SRWLOCK_INIT;
     if (!g_fpOn) return false;

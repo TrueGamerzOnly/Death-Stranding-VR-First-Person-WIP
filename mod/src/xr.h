@@ -126,11 +126,14 @@ void XrSetMag(int state, bool near_ = false);  bool XrMagPull();  void XrSetCock
 bool XrByHand();  // both VR controllers are in the hands
 bool XrMagHeld();  // the left hand took one at the hip and is still closed
 bool XrLook();  // a throw: aim by the head
-int XrClimbHands();  int XrCollects();  void XrSetGripped();  void XrSetCollect(int kind);  void XrSetLow(int h, bool low);  void XrSetLeaf(int h, bool leaf);  void XrSetPod(bool out, bool can, int near_);  int XrPodHeld();  void XrSetStrand(bool on);  void XrSetStrapOnly(bool on);  void XrSetBody(float yaw, float drop, bool ok);  int XrStrapHeld();  // FP68: the BB's pod is off his chest, the game offers to take it off, the hands at it; which hands hold it (1 left, 2 right)
+int XrClimbHands();  int XrCollects();  void XrSetGear(int bits);  int XrGearHeld(int h);  int XrGearLaid(int h);  int XrHoodPull();  void XrSetGripped();  void XrSetCollect(int kind);  void XrSetLow(int h, bool low);  void XrSetLeaf(int h, bool leaf);  void XrSetPod(bool out, bool can, int near_);  int XrPodHeld();  void XrSetStrand(bool on);  void XrSetStrapOnly(bool on);  void XrSetBody(float yaw, float drop, bool ok);  int XrStrapHeld();  // FP68: the BB's pod is off his chest, the game offers to take it off, the hands at it; which hands hold it (1 left, 2 right)
 
 bool XrClimb(int* way, bool* raw);  // a hand holds a ladder or rope: 1 up, -1 down, 0 stay; raw: the stick straight, else towards Sam's front
 bool XrPanelAsked();  // true once: the menu button wants the mod's menu opened or closed
 bool XrTick(int hand);  // true once: a short buzz in that hand
+double XrFlung();  // seconds since a grenade was swung by hand
+void XrSetToss(bool on);  // FP84: packages leave the hand with the hand's own speed
+bool XrPackLet(int hand);  // true once: a hand with a package opened
 bool XrPackAsked(int hand);  // true once: it was let go there
 void XrSetBuzz(float left, float right);  // how strongly each VR controller vibrates, 0..1, until the next call
 extern std::atomic<int64_t> g_xrHandAhead;  // ns: how much later than the frame being made the hands are drawn

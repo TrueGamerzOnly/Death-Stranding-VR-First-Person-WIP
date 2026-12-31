@@ -10,7 +10,114 @@ static FnFpChoose o_fpChoose = nullptr;
 static constexpr int kFpPackages = 0x1e98, kFpPackageSize = 0x240;
 static uint8_t* FpPackages() { uint8_t* m = nullptr; return FpRead(&m, g_base + 0x7bf4968, 8) && m ? m + 0x20 : nullptr; }
 
-static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
+// FP84: exe+0x2c50950(who carries, slot, why, speed, 3 flags) lets go of what is in a slot (measured 12-31): why 0 and 1 = put down, 2 = thrown. Both ways Sam's own
+// movement comes first: a throw ends there 0.5 s after the hand opened, always about 26 m/s, a put-down after 1.1 s. So a moving hand that opens calls it itself, at once.
+typedef void*(__fastcall* FnFpRelease)(uint8_t* carrier, uint8_t slot, uint8_t why, const float* v, uint8_t a, uint8_t b, uint8_t c);
+static FnFpRelease o_fpRelease = nullptr;
+static std::atomic<uint8_t*> g_fpCarrier{nullptr};
+static void* __fastcall H_FpRelease(uint8_t* carrier, uint8_t slot, uint8_t why, const float* v, uint8_t a, uint8_t b, uint8_t c) {  // only for the log
+    float w[4] = {}; static std::atomic<int> says{0};
+    if ((slot & ~1) == 6 && carrier == g_fpCarrier.load() && FpRead(w, v, 16) && says++ < 200) Log("FPB %s hand, the game lets go: why %u from %x, speed %.2f %.2f %.2f %.2f, flags %u %u %u", (slot & 1) ? "right" : "left", why, uint32_t(static_cast<uint8_t*>(_ReturnAddress()) - g_base), w[0], w[1], w[2], w[3], a, b, c);
+    return o_fpRelease(carrier, slot, why, v, a, b, c);
+}
+// The game's push for a throw is a speed times the package's weight (exe+0x28670b0), so the weight is asked for the same way.
+static float FpPackWeight(uint8_t* pack) {
+    static const uint8_t kW[20] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xf6}, kO[20] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x89, 0xb8, 0xdf};
+    static const bool ok = !memcmp(g_base + 0x2c5f5e0, kW, 20) && !memcmp(g_base + 0x2c5acc0, kO, 20);
+    uint8_t *mgr = nullptr, *what = nullptr, *q = nullptr; uint32_t flags = 0; float w = 0;
+    if (!ok || !FpRead(&mgr, g_base + 0x7bf4968, 8) || !mgr || !FpRead(&what, pack + 0x28, 8) || !what || !FpRead(&flags, pack + 0x204, 4)) return 0;
+    q = reinterpret_cast<uint8_t*(__fastcall*)(uint8_t*, uint8_t*, uint8_t)>(g_base + 0x2c5acc0)(mgr, what, uint8_t(flags >> 5 & 1));
+    if (q && FpRead(&q, q + 0x30, 8) && q && FpRead(&q, q + 0x20, 8) && FpRead(&q, q + 0x48, 8) && q && FpRead(&w, q + 0x54, 4) && w > 0) return w;
+    w = reinterpret_cast<float(__fastcall*)(uint8_t*)>(g_base + 0x2c5f5e0)(pack); return w > 0 && w < 2000 ? w : 0;
+}
+// FP85: the spin of a thrown package. The game gives its new body the push and then no turn at all: exe+0x1c46420(body, rad/s about its own axes), called from
+// exe+0x2c9bf9c. There the hand's own turn goes in. Hands: Sam's wrists, joints 38 and 9.
+typedef void(__fastcall* FnFpSpin)(uint8_t* body, const float* w); static FnFpSpin o_fpSpin = nullptr;
+static SRWLOCK g_fpSpinLock = SRWLOCK_INIT; static struct { float w[3] = {}; double t = -9; } g_fpSpin; static float g_fpWristTurn[2][3] = {};
+static void __fastcall H_FpSpin(uint8_t* body, const float* w) {
+    if (static_cast<uint8_t*>(_ReturnAddress()) == g_base + 0x2c9bfa1) {
+        AcquireSRWLockExclusive(&g_fpSpinLock); const auto s = g_fpSpin; g_fpSpin.t = -9; ReleaseSRWLockExclusive(&g_fpSpinLock);
+        if (Now() - s.t < 0.5) { alignas(16) const float to[4] = {s.w[0], s.w[1], s.w[2], 0}; static std::atomic<int> says{0}; if (says++ < 200) Log("FPB   it spins %.1f %.1f %.1f rad/s, %.3f s after the hand opened", to[0], to[1], to[2], Now() - s.t); o_fpSpin(body, to); return; }
+    }
+    o_fpSpin(body, w);
+}
+static void FpTurnTick(int h) {  // game thread, once a frame: the fastest turn of the wrist over 40 ms or more of the last 150
+    struct Rec { double t; float ax[9]; }; static Rec ring[2][32]; static int n[2] = {};
+    AcquireSRWLockShared(&g_fpHeadLock); const FpJointNow v = g_fpJoints[h ? 9 : 38]; ReleaseSRWLockShared(&g_fpHeadLock);
+    float best[3] = {}, top = 0;
+    if (v.moved && Now() - v.t < 0.1 && (!n[h] || v.t > ring[h][(n[h] - 1) & 31].t)) { auto& r = ring[h][n[h]++ & 31]; r.t = v.t; memcpy(r.ax, v.ax, 36); }
+    for (int i = std::max(0, n[h] - 32); i < n[h]; ++i) for (int j = i + 1; j < n[h]; ++j) {
+        const Rec &a = ring[h][i & 31], &b = ring[h][j & 31]; const double dt = b.t - a.t; if (Now() - a.t > 0.15 || dt < 0.04) continue;
+        float w[3]; fparm::Spin(a.ax, b.ax, float(dt), w); const float s = std::sqrt(fparm::Dot(w, w)); if (s > top) { top = s; memcpy(best, w, 12); } break;
+    }
+    if (top > 12) for (float& x : best) x *= 12 / top;
+    memcpy(g_fpWristTurn[h], best, 12);
+}
+static bool FpThrowNow(int h, const float* hand, uint8_t* pack, const double* palm) {
+    float v[3]; memcpy(v, hand, 12);
+    uint8_t* const carrier = g_fpCarrier.load(); const float s = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    AcquireSRWLockShared(&g_fpTouchLock); const FpTouchHold g = g_fpTouch[h]; ReleaseSRWLockShared(&g_fpTouchLock); const bool touched = Now() - g.seenAt < 0.1;
+    if (!g_fpToss || !o_fpRelease || !carrier || !(s >= 1.0f || (touched && g.on && g.tested))) return false;  // held where touched: let go is let go, also slowly; otherwise Sam puts it down
+    const float kg = FpPackWeight(pack); if (!(kg > 0)) return false;
+    if (o_fpSpin) {  // held by a corner its middle goes round the hand: faster or slower than the hand itself
+        const float* const w = g_fpWristTurn[h]; FpPlace is{}; float r[3], add[3], own[3]; if (touched) is = g.seen; else FpRead(&is, pack + 0x38, 60);
+        for (int k = 0; k < 3; ++k) r[k] = std::clamp(float(is.p[k] - palm[k]), -1.0f, 1.0f);
+        fparm::Cross(w, r, add); const float a = std::sqrt(fparm::Dot(add, add)), f = a > 2 ? 2 / a : 1; for (int k = 0; k < 3; ++k) v[k] += add[k] * f;
+        for (int k = 0; k < 3; ++k) own[k] = fparm::Dot(w, is.a + k * 3);  // the game takes it about the package's own axes (measured 12-31)
+        AcquireSRWLockExclusive(&g_fpSpinLock); memcpy(g_fpSpin.w, own, 12); g_fpSpin.t = Now(); ReleaseSRWLockExclusive(&g_fpSpinLock);
+    }
+    alignas(16) const float w[4] = {v[0] * kg, v[1] * kg, v[2] * kg, 0}; double at[3] = {}; if (touched) memcpy(at, g.seen.p, 24); else FpRead(at, pack + 0x38, 24);
+    static int says = 0; if (says++ < 200) Log("FPB %s hand opened: thrown, %.1f m/s (%.2f %.2f %.2f), wrist %.1f %.1f %.1f rad/s, %.1f kg; the package is %.2f %.2f %.2f m from the hand%s", h ? "right" : "left", s, v[0], v[1], v[2], g_fpWristTurn[h][0], g_fpWristTurn[h][1], g_fpWristTurn[h][2], kg, at[0] - palm[0], at[1] - palm[1], at[2] - palm[2], touched ? "" : ", not seen lately");
+    if (touched) { SIZE_T done = 0; WriteProcessMemory(GetCurrentProcess(), pack + 0x38, &g.seen, 60, &done); }  // it starts where it is seen, not in Sam's own grip
+    o_fpRelease(carrier, uint8_t(6 | h), 2, w, 1, 0, 0); return true;
+}
+static SRWLOCK g_fpFlingLock = SRWLOCK_INIT; static struct { double p[3] = {}, t = -9; float v[3] = {}, top = 0; } g_fpFling;
+// FP85: exe+0x2cb2a70(what is seen of a package, place) puts it there, each frame (its caller has it from Sam's hand as drawn). While a touched package is held, its place is
+// the one it had against the hand when the hand closed on it. What is seen of a package hangs on its record at +0x148.
+typedef void*(__fastcall* FnFpShowAt)(uint8_t* seen, const FpPlace* at); static FnFpShowAt o_fpShowAt = nullptr;
+static std::atomic<uint8_t*> g_fpTouchVis[2]{};
+static bool FpTouchNow(int h, const FpPlace& given, FpPlace& to) {
+    using namespace fparm;
+    AcquireSRWLockShared(&g_fpTouchLock); const FpTouchHold g = g_fpTouch[h]; ReleaseSRWLockShared(&g_fpTouchLock);
+    if (!g.on || !g.tested || !g.s.n) return false;
+    const FpTouchShot::J& j = g.s.j[0]; AcquireSRWLockShared(&g_fpHeadLock); const FpJointNow v = g_fpJoints[j.bone]; ReleaseSRWLockShared(&g_fpHeadLock);
+    if (!v.moved || Now() - v.t > 0.25) return false;
+    float back[9], d[3], rel[3], rot[9], o[3]; for (int a = 0; a < 3; ++a) { d[a] = float(g.s.pack.p[a] - j.p[a]); for (int c = 0; c < 3; ++c) back[a * 3 + c] = j.ax[c * 3 + a]; }
+    Turn(d, back, rel); Mul(g.s.pack.a, back, rot); Mul(rot, v.ax, to.a); Turn(rel, v.ax, o);
+    for (int k = 0; k < 3; ++k) to.p[k] = v.at[k] + v.to[k] + o[k];
+    const float e = std::clamp(float(Now() - g.t) / 0.12f, 0.0f, 1.0f); if (e < 1) for (int k = 0; k < 3; ++k) to.p[k] = g.s.pack.p[k] + (to.p[k] - g.s.pack.p[k]) * e;  // from the ground to the hand, which moved on while Sam reached for it
+    double q = 0; for (int k = 0; k < 3; ++k) q += (to.p[k] - given.p[k]) * (to.p[k] - given.p[k]);
+    return q < 2.5 * 2.5;
+}
+static void* __fastcall H_FpShowAt(uint8_t* seen, const FpPlace* at) {
+    if (g_fpOn && seen && at) for (int h = 0; h < 2; ++h) if (g_fpTouchVis[h].load() == seen) {
+        alignas(16) FpPlace to; const bool mine = FpTouchNow(h, *at, to); if (!mine) to = *at;
+        AcquireSRWLockExclusive(&g_fpTouchLock); g_fpTouch[h].seen = to; g_fpTouch[h].seenAt = Now(); ReleaseSRWLockExclusive(&g_fpTouchLock);
+        return o_fpShowAt(seen, &to);
+    }
+    return o_fpShowAt(seen, at);
+}
+// The hand's speed when it opened: the fastest 40 ms or more of the last 150.
+static bool FpHandSpeed(int h, const FpHandsWant& w, bool opened, float* best) {
+    static struct { double p[3], t; } was[2][16] = {}; static int n[2] = {}; const bool fling = h == 1 && XrFlung() < 0.35;
+    if (w.on[h] && w.t > was[h][(n[h] + 15) & 15].t) { auto& e = was[h][n[h]++ & 15]; n[h] &= 15; memcpy(e.p, w.palm[h], 24); e.t = w.t; }
+    if (!opened && !fling) return false;
+    float top = 0; best[0] = best[1] = best[2] = 0;
+    for (const auto& a : was[h]) for (const auto& b : was[h]) {
+        const double d = b.t - a.t; if (w.t - a.t > 0.15 || d < 0.04) continue;
+        float v[3]; for (int k = 0; k < 3; ++k) v[k] = float((b.p[k] - a.p[k]) / d);
+        const float s = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (s > top && s < 25) { top = s; memcpy(best, v, 12); }
+    }
+    if (fling) {  // FP84: the grenade leaves Sam later than the hand threw it: the fastest moment of the swing is kept for it
+        AcquireSRWLockExclusive(&g_fpFlingLock);
+        if (w.t - g_fpFling.t > 0.6) g_fpFling.top = 0;
+        if (top > g_fpFling.top) { g_fpFling.top = top; memcpy(g_fpFling.v, best, 12); memcpy(g_fpFling.p, w.palm[1], 24); g_fpFling.t = w.t; }
+        ReleaseSRWLockExclusive(&g_fpFlingLock);
+    }
+    return opened;
+}
+
+static uint8_t* FpChooseFor(uint8_t* req) {
     uint8_t* own = o_fpChoose(req);
     if (!g_fpGrab || !g_fpOn || g_fpVehicle.load()) return own;
     AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
@@ -26,6 +133,7 @@ static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
     const int n = std::min(list.n, 256);
     if (!FpRead(all, list.at, n * 8) || !FpRead(picks, chooser + 0x240, 32) || !FpRead(&other, req + 0x58, 8) || !FpRead(&taken, other + 0x68, 4)) return own;
     if (!FpRead(&me, req + 0x18, 8) || !FpRead(&carrier, me + 0x54d0, 8) || !FpRead(&carrier, carrier + 0x50, 8) || !carrier) return own;
+    g_fpCarrier = carrier;
     if (!own && !picks[0] && !picks[1] && !picks[2] && !picks[3] && !reinterpret_cast<FnFpGate>(g_base + 0x28b5f80)(chooser)) return nullptr;  // not now, says the game
     static uint32_t last[2] = {}; static double lastAt[2] = {};
     struct { uint8_t* p; uint32_t id; float s, far_; } best[4]; int have = 0;
@@ -52,6 +160,11 @@ static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
     }
     return own;
 }
+static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
+    uint8_t* const p = FpChooseFor(req); uint8_t* const base = FpPackages(); uint8_t side = 0; uint32_t id = 0;
+    if (p && base && g_fpOn && p >= base && (p - base) % kFpPackageSize == 0 && FpRead(&side, req + 0x60, 1) && FpRead(&id, p + 0xd4, 4)) FpTouchSnap(side & 1, (id & 0x1fff) | 0x6000, p);
+    return p;
+}
 // Game thread, once per frame: what the hands hold, and packages let go of over the shoulder.
 static void FpGrabTick(uint8_t* sam) {
     static bool held[2] = {}, armed[2] = {}, behind[2] = {}; static double until[2] = {}, sent[2] = {}; static uint32_t what[2] = {}; static int says = 0;
@@ -66,7 +179,18 @@ static void FpGrabTick(uint8_t* sam) {
         if (holds != held[h]) {
             held[h] = holds; if (says++ < 300) Log("FPB %s hand %s package %u", h ? "right" : "left", holds ? "holds" : "no longer holds", (holds ? id : what[h]) & 0x1fff);
             if (holds) what[h] = id;
+            AcquireSRWLockExclusive(&g_fpTouchLock); auto& g = g_fpTouch[h]; const auto s = g_fpTouchShot[h];
+            if (holds) { g = FpTouchHold{}; g.id = id; g.rec = base + size_t(id & 0x1fff) * kFpPackageSize; g.t = now; g.s = s; g.on = g_fpTouchOn && g_fpLeft != 1 && s.id == id && now - s.t < 3 && s.n; } else g = FpTouchHold{};
+            ReleaseSRWLockExclusive(&g_fpTouchLock);
+            if (holds && says < 300) { double q = 0; for (int k = 0; k < 3; ++k) q += (s.pack.p[k] - w.palm[h][k]) * (s.pack.p[k] - w.palm[h][k]); uint8_t* e[2] = {}, *vt[2] = {}; FpRead(&e[0], g.rec + 0x148, 8); FpRead(&vt[0], e[0], 8); Log("FPB   last offered %.2f s ago (%s), the hand is %.2f m from where it lay, thing at +148 %p type %llx", now - s.t, s.id == id ? "the same" : "ANOTHER", std::sqrt(q), e[0], (unsigned long long)(vt[0] - g_base)); }
         }
+        { uint8_t* vis = nullptr; if (holds) FpRead(&vis, base + size_t(id & 0x1fff) * kFpPackageSize + 0x148, 8);
+          AcquireSRWLockShared(&g_fpTouchLock); const FpTouchHold g = g_fpTouch[h]; ReleaseSRWLockShared(&g_fpTouchLock); bool on = g.on;
+          if (vis && on && !g.tested) {  // only a hand that was at the package keeps it as it was touched; pulled from further away it lies in Sam's grip
+              float size[3] = {}, to[3] = {}; const float gap = FpTouchGap(g.s, vis, size, to); const bool wait = gap > 8 && now - g.t < 1.0; on = !wait && gap <= 0.15f;  // the box comes a few frames after the package
+              AcquireSRWLockExclusive(&g_fpTouchLock); g_fpTouch[h].tested = !wait; if (!wait) { g_fpTouch[h].on = on; if (on) for (int k = 0; k < 3; ++k) g_fpTouch[h].s.pack.p[k] -= to[k]; }  /* the last few cm: it comes to the hand */ ReleaseSRWLockExclusive(&g_fpTouchLock);
+              static int told = 0; if (!wait && told++ < 200) Log("FPB   the hand was %.2f m from the box (%.2f x %.2f x %.2f m), the package %.2f %.2f %.2f from it, after %.2f s: %s", gap, size[0], size[1], size[2], g.s.pack.p[0] - g.s.j[0].p[0], g.s.pack.p[1] - g.s.j[0].p[1], g.s.pack.p[2] - g.s.j[0].p[2], now - g.t, on ? "held where touched" : "Sam's grip"); }
+          g_fpTouchVis[h] = vis; }
         const bool over = holds && now - w.t < 0.25 && w.on[h] && w.over[h];
         if (over && !armed[h]) g_fpTapAt[h] = now;  // a short buzz: let go here and it goes to his back
         armed[h] = over;
@@ -74,6 +198,9 @@ static void FpGrabTick(uint8_t* sam) {
         const bool back = sam && g_fpOn && g_fpRack && !g_fpDs2 && !holds && !tips && now - w.t < 0.25 && w.back[h];
         if (back && !behind[h]) g_fpTapAt[h] = now;
         behind[h] = back;
+        FpTurnTick(h);
+        { float v[3]; if (FpHandSpeed(h, w, XrPackLet(h), v) && holds && !w.over[h]) FpThrowNow(h, v, base + size_t(id & 0x1fff) * kFpPackageSize, w.palm[h]); }
+        if (!h) XrSetToss(ok && o_fpRelease && g_fpToss);
         XrSetPack(h, over, holds, back); XrSetLow(h, sam && g_fpOn && !holds && now - w.t < 0.25 && w.back[h]);
         if (XrPackAsked(h) && holds) { until[h] = now + 1.0; sent[h] = 0; }
         if (until[h] > 0) {
@@ -158,9 +285,9 @@ static void FpRawInstall() {
     if (s == MH_OK) s = MH_EnableHook(g_base + 0x26a0fa0);
     Log("FPB functions of the game: hook %s", MH_StatusToString(s));
 }
-static void FpCollectInstall();  // fp_collect.inc
+static void FpGearInstall(); static void FpCollectInstall();  // fp_collect.inc
 static void FpGrabInstall() {
-    FpRawInstall(); FpCollectInstall();
+    FpRawInstall(); FpCollectInstall(); FpGearInstall();
     static const struct { uint32_t rva; uint8_t code[20]; } kCode[] = {
         {0x28ddd70, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x49, 0x8b, 0x98, 0x40, 0x02, 0x00, 0x00}},
         {0x28b5f80, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x8b, 0x49, 0x28, 0x8b, 0x91, 0x58, 0x53, 0x00, 0x00, 0x8b}},
@@ -173,5 +300,15 @@ static void FpGrabInstall() {
     MH_STATUS s = MH_CreateHook(g_base + 0x28ddd70, reinterpret_cast<void*>(&H_FpChoose), reinterpret_cast<void**>(&o_fpChoose));
     if (s == MH_OK) s = MH_EnableHook(g_base + 0x28ddd70);
     if (s != MH_OK) o_fpChoose = nullptr;
+    static const uint8_t rel[24] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57}; MH_STATUS r = MH_ERROR_NOT_EXECUTABLE;
+    if (!memcmp(g_base + 0x2c50950, rel, sizeof rel)) { r = MH_CreateHook(g_base + 0x2c50950, reinterpret_cast<void*>(&H_FpRelease), reinterpret_cast<void**>(&o_fpRelease)); if (r == MH_OK) r = MH_EnableHook(g_base + 0x2c50950); }
+    if (r != MH_OK) o_fpRelease = nullptr;
+    {   static const uint8_t sho[11] = {0x40, 0x56, 0x41, 0x57, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00}; MH_STATUS q = MH_ERROR_NOT_EXECUTABLE;
+        if (!memcmp(g_base + 0x2cb2a70, sho, sizeof sho)) { q = MH_CreateHook(g_base + 0x2cb2a70, reinterpret_cast<void*>(&H_FpShowAt), reinterpret_cast<void**>(&o_fpShowAt)); if (q == MH_OK) q = MH_EnableHook(g_base + 0x2cb2a70); }
+        static const uint8_t spn[17] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x50, 0x80, 0xb9, 0xdb, 0, 0, 0, 0}, cal[5] = {0xe8, 0x7f, 0xa4, 0xfa, 0xfe}; MH_STATUS u = MH_ERROR_NOT_EXECUTABLE;
+        if (!memcmp(g_base + 0x1c46420, spn, sizeof spn) && !memcmp(g_base + 0x2c9bf9c, cal, sizeof cal)) { u = MH_CreateHook(g_base + 0x1c46420, reinterpret_cast<void*>(&H_FpSpin), reinterpret_cast<void**>(&o_fpSpin)); if (u == MH_OK) u = MH_EnableHook(g_base + 0x1c46420); if (u != MH_OK) o_fpSpin = nullptr; }
+        Log("FPB spin of thrown packages: hook %s", MH_StatusToString(u));
+        Log("FPB packages held where touched: hook %s, %s", MH_StatusToString(q), g_fpTouchOn ? "on" : "off"); }
+    Log("FPB packages thrown by hand: hook %s, %s", MH_StatusToString(r), g_fpToss ? "on" : "off");
     Log("FPB packages by hand: hook %s, %s", MH_StatusToString(s), g_fpGrab ? "on" : "off");
 }

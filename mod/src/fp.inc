@@ -80,6 +80,9 @@ static bool g_fpOn = false;
 static double g_fpEye[3] = {};
 static float g_fpAx[9] = {};           // right, forward, up of the level view
 static int g_fpArms = 1;                          // [FirstPerson] Arms
+static int g_fpToss = 1;                          // [FirstPerson] ThrowByHand: a package leaves the hand when it opens, as fast as the hand is, without Sam's throw
+static int g_fpGearOn = 1;                        // [FirstPerson] WearByHand: hats, glasses and the hood by hand
+static int g_fpTouchOn = 1;                       // [FirstPerson] GrabWhereTouched: a package the hand touches stays in the hand as it was touched
 static int g_fpGrab = 1;                          // [FirstPerson] GrabByHand: each hand takes the package it is at or points at; over the shoulder = on his back
 static int g_fpDs2 = 0;  // [FirstPerson] Ds2Controls: 1 the controls of the Death Stranding 2 VR mod, 0 our own from FP39
 static int g_fpMoves = 1;  // [FirstPerson] HandMoves: that mod's hand moves on top of our own buttons
@@ -125,6 +128,7 @@ static void FpLoad() {
     g_fpBeamPct = std::clamp(IniInt(L"FirstPerson", L"LaserStrength", 45), 5, 100);
     g_fpArms = IniInt(L"FirstPerson", L"Arms", 1) ? 1 : 0;
     g_fpGrab = IniInt(L"FirstPerson", L"GrabByHand", 1) ? 1 : 0;
+    g_fpToss = IniInt(L"FirstPerson", L"ThrowByHand", 1) ? 1 : 0; g_fpTouchOn = IniInt(L"FirstPerson", L"GrabWhereTouched", 1) ? 1 : 0; g_fpGearOn = IniInt(L"FirstPerson", L"WearByHand", 1) ? 1 : 0;
     g_fpRack = IniInt(L"FirstPerson", L"ToolRack", 1) ? 1 : 0;
     g_fpWrist = IniInt(L"FirstPerson", L"WristHud", 1) ? 1 : 0;
     g_fpDs2 = IniInt(L"FirstPerson", L"Ds2Controls", 0) ? 1 : 0;
@@ -168,6 +172,7 @@ static void FpSave() {
     IniPut(L"FirstPerson", L"HandAim", g_fpHandAim);
     IniPut(L"FirstPerson", L"Arms", g_fpArms);
     IniPut(L"FirstPerson", L"GrabByHand", g_fpGrab);
+    IniPut(L"FirstPerson", L"ThrowByHand", g_fpToss); IniPut(L"FirstPerson", L"GrabWhereTouched", g_fpTouchOn); IniPut(L"FirstPerson", L"WearByHand", g_fpGearOn);
     IniPut(L"FirstPerson", L"ToolRack", g_fpRack);
     IniPut(L"FirstPerson", L"WristHud", g_fpWrist);
     IniPut(L"FirstPerson", L"Ds2Controls", g_fpDs2);
@@ -250,11 +255,11 @@ static void FpKeysTick(uint8_t* sam) {
     if (learned) { static int was = 0; if (was != learned) { was = learned; Log("FPB the reload button is %04x, says the game", learned); } }
 }
 static double g_fpGo[3]; static std::atomic<bool> g_fpGoAsk{false};  // lab: fpgo x y z
-static void FpGrownTick(uint8_t* sam);  // fp_collect.inc
+static void FpGrownTick(uint8_t* sam); static void FpGearTick(uint8_t* sam);  // fp_collect.inc, fp_gear.inc
 // Game thread, once per frame: who Sam is.
 static void FpGameTick() {
     FpLineHold(!g_heldMenuOn && !(g_pCap60 && *g_pCap60));
-    if (!FpWanted()) { g_fpSam = nullptr; FpStateTick(nullptr); FpGrabTick(nullptr); FpGrownTick(nullptr); return; }
+    if (!FpWanted()) { g_fpSam = nullptr; FpStateTick(nullptr); FpGrabTick(nullptr); FpGrownTick(nullptr); FpGearTick(nullptr); return; }
     uint8_t* sam = RpGetSam(), *rep = nullptr, *par = nullptr;
     if (sam && !(FpRead(&rep, sam + 0x60, 8) && FpRead(&par, sam + 0x70, 8))) sam = rep = par = nullptr;
     uint8_t* kind = nullptr;  // DSVehicleMotorbike, DSVehicleTruck
@@ -267,7 +272,7 @@ static void FpGameTick() {
     g_fpRep = rep;
     g_fpSam = sam;
     FpStateTick(sam); FpAmmoTick(sam); FpKeysTick(sam);
-    FpGrabTick(vehicle ? nullptr : sam); FpGrownTick(vehicle ? nullptr : sam);
+    FpGrabTick(vehicle ? nullptr : sam); FpGrownTick(vehicle ? nullptr : sam); FpGearTick(sam);
     // The game's own Entity_ExportedSetWorldTransform (exe+0x2361ea0, for its scripts): same place, turned about the vertical.
     const float by = g_fpTurnBy.exchange(0.0f);
     const bool go = g_fpGoAsk.exchange(false);
@@ -455,13 +460,13 @@ static void FpPutHead(uint8_t* mats, const float* h, const float* rot, const flo
 struct FpPlace { double p[3]; float a[9]; };
 #pragma pack(pop)
 static_assert(sizeof(FpPlace) == 60, "place");
-struct FpHat { std::atomic<uint8_t*> mr; FpPlace game, mine, repGame, repMine; bool mirrored; };  // game: what the game gave, mine: what was put there
+struct FpHat { std::atomic<uint8_t*> mr; FpPlace game, mine, repGame, repMine; bool mirrored; uint32_t heldN; FpPlace rel; };  // game: what the game gave, mine: what was put there
 static FpHat g_fpHats[256];
 static std::atomic<int> g_fpHatN{0};
 static FpHat* FpHatOf(uint8_t* mr, bool add) {
     if (!add && g_fpHatN.load(std::memory_order_relaxed) == 0) return nullptr;
     for (FpHat& h : g_fpHats) if (h.mr.load(std::memory_order_relaxed) == mr) return &h;
-    if (add) for (FpHat& h : g_fpHats) { uint8_t* none = nullptr; if (h.mr.compare_exchange_strong(none, mr)) { ++g_fpHatN; memset(&h.mine, 0, sizeof h.mine); memset(&h.repMine, 0, sizeof h.repMine); return &h; } }
+    if (add) for (FpHat& h : g_fpHats) { uint8_t* none = nullptr; if (h.mr.compare_exchange_strong(none, mr)) { ++g_fpHatN; memset(&h.mine, 0, sizeof h.mine); memset(&h.repMine, 0, sizeof h.repMine); h.heldN = 0; return &h; } }
     return nullptr;
 }
 // The place the game gave the model, also when the game left it alone since it was last moved here.
@@ -508,6 +513,7 @@ static void FpRepPut(uint8_t* mr, FpHat* h, const FpPlace& from, const FpPlace& 
     for (int c = 0; c < 3; ++c) o.p[c] = to.p[c] + v[0] * d[c] + v[1] * d[3 + c] + v[2] * d[6 + c];
     memcpy(rep + 0xa0, &o, 60); h->repMine = o;
 }
+static bool FpGearPlace(FpHat* h, int cat, const FpHeadMove& m, FpPlace& to);  // fp_gear.inc: in the hand
 static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat, int glass = 0) {
     FpHeadMove m;
     if (hat && FpMoveGet(m)) {
@@ -521,6 +527,7 @@ static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat, int glass = 0) {
             for (int k = 0; k < 3; ++k) to.p[k] = g.p[k] - m.from[k] + m.eye[k] + m.f[k] * on - m.u[k] * up;
         }
         if (glass) { AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpGlassF, m.f, 12); if (g_fpLeft == 1) FpMirV(g_fpMirror.n, g_fpGlassF); g_fpGlassT = Now(); ReleaseSRWLockExclusive(&g_fpHeadLock); }
+        FpGearPlace(h, glass ? 0 : 1, m, to);
         FpHatPut(mr, to); FpRepPut(mr, h, g, to); h->mine = to; ++c_fpHats;
         static std::atomic<int> says{0};
         if (fresh && says++ < 40) Log("FPB hat %p now goes with your head: turned %.0f degrees", mr, m.deg);
