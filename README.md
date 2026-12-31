@@ -107,6 +107,7 @@ Hold both thumbsticks in for half a second to open the mod's menu. The first cho
 | Left-handed | Off, or On: see [Left-handed](#left-handed). Needs a restart to turn on |
 | Hide Sam's head | Not hat, hood: you see his hat and hood around your view, and they move with your head. All: nothing on his head is shown. Off: nothing is hidden |
 | Glasses | On: the glasses he wears are in front of your eyes. Clear lenses: only the frame, without the tint. Off. Needs Hide Sam's head on Not hat, hood |
+| Mask visor | Off: clear view with the oxygen mask on, only the edge of its hood shows. On: you look through its dark visor |
 | Hood and hat back | How far back they sit, 7 cm. Raise it to see more |
 | Calibrate body | Measures you in a T-pose, so that Sam's shoulders match yours |
 | Upper body | Shoulders: his chest follows your shoulders and your look. Look: only your look |
@@ -163,6 +164,7 @@ The MENU tab moves and resizes the menu itself. Recenter and the third person se
 - Sam's arms follow your hands. Stamina, battery, likes and ammo are on his right wrist.
 - You can look around while the map and menus are open.
 - Glasses Sam wears sit in front of your own eyes. Too dark? Set 1ST PERSON > Glasses to Clear lenses.
+- The oxygen mask no longer darkens your view. To look through its real visor, set 1ST PERSON > Mask visor to On.
 - Under 1ST PERSON there is Calibrate body: stand in a T-pose, and Sam's shoulders match yours.
 
 ## Known problems

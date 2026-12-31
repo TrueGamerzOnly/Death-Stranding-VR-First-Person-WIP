@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP77"
-#define MOD_VERSION_W L"1.2 FP77"
+#define MOD_VERSION "1.2 FP79"
+#define MOD_VERSION_W L"1.2 FP79"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -5979,7 +5979,7 @@ static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static std::atomic<bool> g_menuOpen{false}, g_padSwallow{false}, g_keysSwallow{false}, g_menuKeys{false};
 static std::atomic<bool> g_menuDs{false};  // the menu was last driven by a DualSense: show its button names
 static int g_menuTab = 0, g_menuRow = 0;
-enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
+enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
 struct Tab { const wchar_t* name; std::vector<Item> items; };
 // Build 52 (Steve, 2026-11-29): player options only, no tab longer than the six rows the panel shows (no scrolling).
 // The test rows (occlusion culling, light tile lists, both eyes from one point) are gone from the menu; their lab commands stay.
@@ -5990,7 +5990,7 @@ struct Tab { const wchar_t* name; std::vector<Item> items; };
 // [VR] ShowTestTab=1 adds two tabs for headset testing: FIXES (the always-on fixes, snapshot) and TEST (the test rows).
 static const Tab kTabs[] = {
     {L"GENERAL", {I_RECENTER, I_VIEW, I_FPDS2, I_FPMOVES, I_FPSNAP, I_WORLDSCALE, I_PITCH, I_RES, I_STEREO}},
-    {L"1ST PERSON", {I_FPLEFT, I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
+    {L"1ST PERSON", {I_FPLEFT, I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
     {L"GRAPHICS", {I_BTSHARP, I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
     {L"HUD", {I_HUDMODE, I_FPWRIST, I_FPWRISTCM, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
     {L"MENU", {I_MSIZE, I_MX, I_MY, I_MDIST, I_CLOSE}},
@@ -6210,6 +6210,10 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
     case I_FPLEFT:
         wcscpy_s(name, L"Left-handed"); wcscpy_s(value, !g_fpLeftWant ? L"Off" : g_fpLeftOn.load() ? L"On" : L"After a restart");
         swprintf_s(tip, L"First person: Sam becomes his own mirror image, his gun is in your left hand. On foot the triggers and grips swap sides. Text on his suit and gear is backwards. Turning it on works from the next start of the game.");
+        break;
+    case I_FPVISOR:
+        wcscpy_s(name, L"Mask visor"); wcscpy_s(value, g_fpVisor ? L"On" : L"Off");
+        swprintf_s(tip, L"First person: the visor of the oxygen mask. Off: a clear view, only the edge of its hood shows. On: you look through the visor, which is dark and has other colours for each eye. Needs Hide Sam's head on Not hat, hood.");
         break;
     case I_FPGLASS:
         wcscpy_s(name, L"Glasses"); wcscpy_s(value, g_fpGlasses == 1 ? L"On" : g_fpGlasses ? L"Clear lenses" : L"Off");
@@ -6590,6 +6594,7 @@ static void MenuChange(int dir) {
     case I_FPSTOCK: g_fpStock = !g_fpStock; FpSave(); break;
     case I_FPSIGHT: g_fpSightOn = (g_fpSightOn + 1) % 3; FpSave(); break;
     case I_FPLEFT: g_fpLeftWant = !g_fpLeftWant; g_fpLeftOn = g_fpLeftWant && g_fpLeftSides ? 1 : 0; FpSave(); Log("SETTINGS left-handed %d (now %d)", g_fpLeftWant, g_fpLeftOn.load()); break;
+    case I_FPVISOR: g_fpVisor = !g_fpVisor; FpSave(); Log("SETTINGS mask visor %d", g_fpVisor); break;
     case I_FPGLASS: g_fpGlasses = (g_fpGlasses + (dir < 0 ? 2 : 1)) % 3; FpSave(); Log("SETTINGS glasses %d", g_fpGlasses); break;
     case I_FPLOOK: g_fpLookOn = !g_fpLookOn; FpSave(); break;
     case I_FPCOCK: g_fpCockOn = !g_fpCockOn; FpSave(); break;
@@ -8175,6 +8180,8 @@ static void Command(const std::string& line) {
     if (c == "view") { g_set.view = int(v); Log("LAB view %d", int(v)); return; }
     if (c == "mirror") { g_fpLeftOn = int(v); Log("LAB Sam mirrored: %d", int(v)); return; }
     if (c == "headfresh") { g_fpFresh = int(v); Log("LAB head asked again: %d", int(v)); return; }
+    if (c == "bodydump") { g_fpBodyDump = true; return; }
+    if (c == "bodyoff") { const int k = int(v); g_fpBodyOff = k < 0 || k > 63 ? 0 : g_fpBodyOff.load() ^ (1ull << k); Log("LAB Sam's parts off as well: %llx", (unsigned long long)g_fpBodyOff.load()); return; }
     if (c == "glassshow") { g_fpGlassForce = int(v); return; }
     if (c == "glassup") { g_fpGlassUp = int(v); Log("LAB lenses %d mm over the joint", int(v)); return; }
     if (c == "glassfwd") { g_fpGlassFwd = int(v); Log("LAB lenses %d mm ahead of the joint", int(v)); return; }

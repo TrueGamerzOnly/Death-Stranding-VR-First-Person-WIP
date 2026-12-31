@@ -44,6 +44,7 @@ static FpRide g_fpRideT;
 static FpTilt g_fpTilt;
 static int g_fpHandAim = 1;   // [FirstPerson] HandAim: 1 = shots go where the right VR controller points, when it is in use
 static int g_fpStock = 1;     // [FirstPerson] Stock: with both hands on a weapon both aim it
+static int g_fpVisor = 0;     // [FirstPerson] MaskVisor: 1 = the oxygen mask's visor stays in front of the player's eyes (dark, other colours for each eye)
 static int g_fpGlasses = 1;   // [FirstPerson] Glasses: the pair Sam wears is drawn, its lenses in front of the player's eyes. 2: the frame only (some lenses mirror so much that one hardly sees through)
 static std::atomic<int> g_fpGlassUp{45}, g_fpGlassFwd{107}, g_fpGlassGap{28}, g_fpGlassForce{0};  // mm: the lenses from the head joint, and from the eyes; lab: a pair he does not wear
 static int g_fpLookOn = 1;    // [FirstPerson] MenuLook: menus over the live world, the head stays free
@@ -120,7 +121,7 @@ static void FpLoad() {
     g_fpHandAim = IniInt(L"FirstPerson", L"HandAim", 1) ? 1 : 0;
     g_fpHandBeam = IniInt(L"FirstPerson", L"HandBeam", 1) ? 1 : 0;
     g_fpStock = IniInt(L"FirstPerson", L"Stock", 1) ? 1 : 0;
-    g_fpCockOn = IniInt(L"FirstPerson", L"Cock", 1) ? 1 : 0; g_fpSightOn = std::clamp(IniInt(L"FirstPerson", L"Sight", 1), 0, 2); g_fpLookOn = IniInt(L"FirstPerson", L"MenuLook", 1) ? 1 : 0; g_fpGlasses = std::clamp(IniInt(L"FirstPerson", L"Glasses", 1), 0, 2); g_fpCuff = IniInt(L"FirstPerson", L"MenuFromWrist", 1) ? 1 : 0;
+    g_fpCockOn = IniInt(L"FirstPerson", L"Cock", 1) ? 1 : 0; g_fpSightOn = std::clamp(IniInt(L"FirstPerson", L"Sight", 1), 0, 2); g_fpLookOn = IniInt(L"FirstPerson", L"MenuLook", 1) ? 1 : 0; g_fpGlasses = std::clamp(IniInt(L"FirstPerson", L"Glasses", 1), 0, 2); g_fpVisor = IniInt(L"FirstPerson", L"MaskVisor", 0) ? 1 : 0; g_fpCuff = IniInt(L"FirstPerson", L"MenuFromWrist", 1) ? 1 : 0;
     g_fpBeamPct = std::clamp(IniInt(L"FirstPerson", L"LaserStrength", 45), 5, 100);
     g_fpArms = IniInt(L"FirstPerson", L"Arms", 1) ? 1 : 0;
     g_fpGrab = IniInt(L"FirstPerson", L"GrabByHand", 1) ? 1 : 0;
@@ -175,7 +176,7 @@ static void FpSave() {
     IniPut(L"FirstPerson", L"WristHudCm", g_fpWristCm);
     IniPut(L"FirstPerson", L"HandBeam", g_fpHandBeam);
     IniPut(L"FirstPerson", L"Stock", g_fpStock);
-    IniPut(L"FirstPerson", L"Cock", g_fpCockOn); IniPut(L"FirstPerson", L"Sight", g_fpSightOn); IniPut(L"FirstPerson", L"MenuLook", g_fpLookOn); IniPut(L"FirstPerson", L"Glasses", g_fpGlasses);
+    IniPut(L"FirstPerson", L"Cock", g_fpCockOn); IniPut(L"FirstPerson", L"Sight", g_fpSightOn); IniPut(L"FirstPerson", L"MenuLook", g_fpLookOn); IniPut(L"FirstPerson", L"Glasses", g_fpGlasses); IniPut(L"FirstPerson", L"MaskVisor", g_fpVisor);
     IniPut(L"FirstPerson", L"LeftHanded", g_fpLeftWant);
     IniPut(L"FirstPerson", L"VehicleTilt", g_fpTiltMode);
     IniPut(L"FirstPerson", L"EyeForward", g_fpFwd);
@@ -657,10 +658,10 @@ static uint64_t FpSkelMark(uint8_t* skel) {
 struct FpHeadSet { uint64_t mark = 0; int n = 0, head = -1; std::vector<char> in, near_; std::vector<std::string> name; };  // in: head and below; near_: neck too
 static SRWLOCK g_fpMeshLock = SRWLOCK_INIT;
 static std::unordered_map<uint8_t*, FpHeadSet>* g_fpSets = nullptr;     // by skeleton
-static std::unordered_map<uint64_t, bool>* g_fpMeshHead = nullptr;     // by mesh and skeleton
+static std::unordered_map<uint64_t, int>* g_fpMeshHead = nullptr;      // by mesh and skeleton: 1 head, 2 on the neck bones alone
 static std::string g_fpHeadName;                                       // the name of Sam's head bone, for other skeletons
 static const FpHeadSet* FpSetOf(uint8_t* skel) {  // under g_fpMeshLock
-    if (!g_fpSets) { g_fpSets = new std::unordered_map<uint8_t*, FpHeadSet>; g_fpMeshHead = new std::unordered_map<uint64_t, bool>; }
+    if (!g_fpSets) { g_fpSets = new std::unordered_map<uint8_t*, FpHeadSet>; g_fpMeshHead = new std::unordered_map<uint64_t, int>; }
     auto it = g_fpSets->find(skel);
     const uint64_t mark = FpSkelMark(skel);
     if (it != g_fpSets->end() && it->second.mark == mark) return &it->second;
@@ -718,6 +719,30 @@ static void FpMeshJoints(uint8_t* mesh, int depth, std::vector<char>& use, std::
     if (!hits) for (uint16_t j : joint) mark(j);
     if (what.size() < 60) { char t[64]; sprintf_s(t, " skin(%zu joints, %zu boxes%s, %d used)", joint.size(), boxes, uses ? " idx" : "", hits); what += t; }
 }
+// FP78: is a mesh see-through all over? Each drawing step has a kind (+0x38): 18 blends over the picture, 3 to 5 are solid (measured 12-31 on all 46 parts).
+static bool FpAllGlass(uint8_t* mesh, int depth = 0, int* why = nullptr) {
+    static int none; if (!why) why = &none; *why = 0; const auto no = [&](int a, int b = 0) { *why = a * 1000 + b; return false; };
+    uint8_t* vt = nullptr, *list = nullptr; int n = 0;
+    if (!mesh || depth > 4 || !FpRead(&vt, mesh, 8)) return no(1);
+    const uintptr_t kind = uintptr_t(vt - g_base);
+    if (kind == 0x3bbc630 || kind == 0x3bbc868) {
+        const bool lod = kind == 0x3bbc630; const size_t at = lod ? 0x88 : 0x80, step = lod ? 0x10 : 8; int some = 0;
+        if (!FpRead(&n, mesh + at, 4) || !FpRead(&list, mesh + at + 8, 8) || n < 1 || n > 64) return no(2, n);
+        for (int i = 0; i < n; ++i) { uint8_t* m = nullptr, *is = nullptr; if (!FpRead(&m, list + i * step, 8) || !m || !FpRead(&is, m, 8)) continue; ++some; if (!FpAllGlass(m, depth + 1, why)) return false; }  // a level may be empty or lead nowhere (the visor: seen 12-31)
+        return some > 0 || no(3);
+    }
+    if ((kind != 0x3c11e80 && kind != 0x3c112b8) || !FpRead(&n, mesh + 0xf8, 4) || !FpRead(&list, mesh + 0x100, 8) || n < 1 || n > 64) return no(4, n);
+    for (int g = 0; g < n; ++g) {
+        uint8_t* sg = nullptr, *fx = nullptr, *sets = nullptr; int ns = 0; bool blends = false;
+        if (!FpRead(&sg, list + g * 8, 8) || !sg || !FpRead(&fx, sg + 0x20, 8) || !fx || !FpRead(&ns, fx + 0x28, 4) || !FpRead(&sets, fx + 0x30, 8) || ns < 1 || ns > 8) return no(5, ns);
+        for (int i = 0; i < ns; ++i) {
+            uint8_t* t = nullptr; int nt = 0; if (!FpRead(&nt, sets + i * 0x60, 4) || !FpRead(&t, sets + i * 0x60 + 8, 8) || nt < 0 || nt > 64) return no(6, nt);
+            for (int k = 0; k < nt; ++k) { int kd = -1; if (!FpRead(&kd, t + k * 0xb0 + 0x38, 4) || (kd >= 3 && kd <= 5)) return no(7, kd); blends = blends || kd == 18; }
+        }
+        if (!blends) return no(8, ns);
+    }
+    return true;
+}
 static bool FpIsHeadPart(uint8_t* p, uint8_t* skel, bool* fresh = nullptr, std::string* text = nullptr) {
     uint8_t* mesh = nullptr; int bone = -1;
     if (!skel || !FpRead(&mesh, p + 0xe0, 8) || !mesh || !FpRead(&bone, p + 0x10, 4)) return false;
@@ -725,9 +750,9 @@ static bool FpIsHeadPart(uint8_t* p, uint8_t* skel, bool* fresh = nullptr, std::
     AcquireSRWLockExclusive(&g_fpMeshLock);
     const FpHeadSet* s = FpSetOf(skel);
     uint64_t key = FpMix(s->mark, about, sizeof about); key = FpMix(key, &mesh, 8); key = FpMix(key, &skel, 8); key = FpMix(key, &bone, 4); const bool everything = g_fpHide == 1; key = FpMix(key, &everything, 1);
-    bool head = false;
+    bool head = false, neck = false;
     auto it = g_fpMeshHead->find(key);
-    if (it != g_fpMeshHead->end()) head = it->second;
+    if (it != g_fpMeshHead->end()) { head = it->second == 1; neck = it->second == 2; }
     else {
         std::vector<char> use(s->n, 0); std::string what, names;
         if (bone >= 0 && bone < s->n) { use[bone] = 1; what = "fixed "; }
@@ -736,12 +761,19 @@ static bool FpIsHeadPart(uint8_t* p, uint8_t* skel, bool* fresh = nullptr, std::
         for (int i = 0; i < s->n; ++i) if (use[i]) { ++all; in += s->in[i]; nearby += s->near_[i]; if (all <= 5) names += " " + (s->name[i].empty() ? std::to_string(i) : s->name[i]); }
         head = in > 0 && nearby == all;
         if (everything && !head && in > 0 && nearby > in && all <= 14) head = true;  // a raised hood: on the head, the neck and the shoulders
+        // The oxygen mask's visor: glass on the neck bones alone. From inside it makes everything dark, and in other colours for each eye. The mask's hood stays.
+        int throat = 0; for (int i = 0; i < s->n; ++i) if (use[i] && (s->in[i] || s->name[i].find("_Neck") != std::string::npos)) ++throat;
+        neck = !head && all && throat == all;
         if (g_fpMeshHead->size() > 4096) g_fpMeshHead->clear();
-        (*g_fpMeshHead)[key] = head;
+        (*g_fpMeshHead)[key] = head ? 1 : neck ? 2 : 0;
         if (fresh) *fresh = true;
-        if (text) { char t[80]; sprintf_s(t, "%d bones, %d of the head, %d head or neck:", all, in, nearby); *text = what + " | " + t + names + (head ? "  HEAD, hidden" : ""); }
+        if (text) { char t[80]; sprintf_s(t, "%d bones, %d of the head, %d head or neck:", all, in, nearby); *text = what + " | " + t + names + (head ? "  HEAD, hidden" : neck ? "  neck only" : ""); }
     }
     ReleaseSRWLockExclusive(&g_fpMeshLock);
+    // Asked every time: the materials of a mesh can come later than the mesh.
+    int why = 0; const bool keep = g_fpVisor && !everything, glass = neck && !keep && FpAllGlass(mesh, 0, &why);
+    if (neck && !keep && !glass) { static struct { uint8_t* m; int w; } told[8] = {}; static int k = 0; bool had = false; for (auto& t : told) had = had || (t.m == mesh && t.w == why); if (!had && k < 24) { told[k++ & 7] = {mesh, why}; Log("FPB   neck part, mesh %p: no glass (%d)", mesh, why); } }
+    if (glass) { head = true; static uint8_t* said[8] = {}; static int k = 0; if (std::find(said, said + 8, mesh) == said + 8) { said[k++ & 7] = mesh; Log("FPB   the mask's visor, mesh %p: hidden", mesh); } }
     return head;
 }
 // The skeleton a skinned model stands on.
@@ -750,15 +782,16 @@ static uint8_t* FpSkelOf(uint8_t* smr) {
     return FpRead(&flip, smr + 0x260, 4) && FpRead(&skel, smr + 0x180 + (flip & 1) * 0x70 + 0x20, 8) ? skel : nullptr;
 }
 static std::atomic<int> g_fpPartLogs{0};
+static std::atomic<uint64_t> g_fpBodyOff{0};  // lab bodyoff: parts of Sam's body model by number, off as well
 static int FpHideHeadParts(uint8_t* mr, uint8_t* rep, FpHidden& h, const char* who) {
     uint8_t* skel = FpSkelOf(mr);
-    int i = 0;
+    int i = 0; const uint64_t off = *who == 'S' ? g_fpBodyOff.load() : 0;
     return FpHideParts(mr, rep, h, [&](uint8_t* p) {
         bool fresh = false; std::string t;
         const bool head = FpIsHeadPart(p, skel, &fresh, &t);
         if (fresh && ++g_fpPartLogs < 400) Log("FPB   %s part %d: %s", who, i, t.c_str());
-        ++i;
-        return head;
+        const bool lab = i < 64 && (off >> i & 1); ++i;
+        return head || lab;
     }, uint8_t(g_fpHeadMask.load()));
 }
 static std::atomic<uint8_t*> g_fpSmrType{nullptr};
@@ -874,12 +907,34 @@ static void FpPartsDrawn(uint8_t* smr) {
     }
     had = n;
 }
+// lab bodydump: of each of Sam's parts the meshes, with their bone boxes and per drawing step kind:state
+static std::atomic<bool> g_fpBodyDump{false};
+static void FpDumpMesh(uint8_t* mesh, int depth, std::string& l) {
+    uint8_t* vt = nullptr, *list = nullptr; int n = 0; char t[160]; if (!mesh || depth > 4 || !FpRead(&vt, mesh, 8)) return;
+    const uintptr_t kind = uintptr_t(vt - g_base);
+    if (kind == 0x3bbc630 || kind == 0x3bbc868) { const bool lod = kind == 0x3bbc630; const size_t at = lod ? 0x88 : 0x80, step = lod ? 0x10 : 8; if (!FpRead(&n, mesh + at, 4) || !FpRead(&list, mesh + at + 8, 8) || n < 0 || n > 64) return; l += lod ? " LOD(" : " MULTI("; for (int i = 0; i < n; ++i) { uint8_t* m = nullptr; if (FpRead(&m, list + i * step, 8)) FpDumpMesh(m, depth + 1, l); } l += ")"; return; }
+    uint8_t* box = nullptr, *bs = nullptr; int nb = 0; float lo[3] = {9, 9, 9}, hi[3] = {-9, -9, -9};
+    if (FpRead(&box, mesh + 0xa0, 8) && box && FpRead(&nb, box + 0x20, 4) && FpRead(&bs, box + 0x28, 8)) for (int i = 0; i < nb && i < 64; ++i) { float v[8]; if (FpRead(v, bs + i * 32, 32) && v[0] <= v[4]) for (int k = 0; k < 3; ++k) { lo[k] = std::min(lo[k], v[k]); hi[k] = std::max(hi[k], v[k + 4]); } }
+    sprintf_s(t, " [%p box %.3f %.3f %.3f to %.3f %.3f %.3f", mesh, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]); l += t;
+    if (!FpRead(&n, mesh + 0xf8, 4) || !FpRead(&list, mesh + 0x100, 8) || n < 1 || n > 64) { l += "]"; return; }
+    uint8_t** gl = reinterpret_cast<uint8_t**>(list);
+    for (int g = 0; g < n; ++g) for (int off : {0}) {
+        uint8_t* sg = nullptr, *fx = nullptr, *sets = nullptr; int ns = 0;
+        if (!FpRead(&sg, gl + g, 8) || !sg || !FpRead(&fx, sg + 0x20, 8) || !fx || !FpRead(&ns, fx + 0x28, 4) || !FpRead(&sets, fx + 0x30, 8) || ns < 1 || ns > 8) continue;
+        uint8_t raw[0x28] = {}; FpRead(raw, fx + 0x38 + off, 0x20); l += " | fx"; for (int k = 0; k < 0x20; ++k) { if (k % 4 == 0) l += " "; sprintf_s(t, "%02x", raw[k]); l += t; }
+        for (int i = 0; i < ns; ++i) { uint8_t* q = nullptr; int nt = 0; if (!FpRead(&nt, sets + i * 0x60, 4) || !FpRead(&q, sets + i * 0x60 + 8, 8) || nt < 1 || nt > 64) continue;
+            for (int k = 0; k < nt; ++k) { uint64_t st = 0; int kd = -1; FpRead(&st, q + k * 0xb0, 8); FpRead(&kd, q + k * 0xb0 + 0x38, 4); sprintf_s(t, " %d:%llx", kd, (unsigned long long)st); l += t; } }
+    }
+    l += "]";
+}
 static void FpBodyParts(uint8_t* smr, uint8_t* rep) {
+    if (g_fpBodyDump.exchange(false)) { int n = 0; uint8_t** list = nullptr, *ptr[96]; if (FpRead(&n, smr + 0x60, 4) && FpRead(&list, smr + 0x68, 8) && n > 0 && n <= 96 && FpRead(ptr, list, size_t(n) * 8)) for (int i = 0; i < n; ++i) { uint8_t* p = reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(ptr[i]) & ~uintptr_t(3)), *mesh = nullptr; std::string l; if (FpRead(&mesh, p + 0xe0, 8)) FpDumpMesh(mesh, 0, l); for (size_t a = 0; a < l.size(); a += 900) Log("FPB DUMP part %d drawn %d:%s", i, p[0x10c], l.substr(a, 900).c_str()); } }
     if (g_fpOn) FpPartsDrawn(smr);
     static uint8_t* hidIn = nullptr; static FpHidden was; static int listed = -1, lists = 0;
     if (!(g_fpOn && g_fpHide)) { if (hidIn == smr) FpShowParts(smr, rep, was); hidIn = nullptr; was.n = 0; return; }
     if (!g_fpSkelOk) return;
     { static int with = -1; if (with != g_fpHide) { if (with >= 0 && hidIn == smr) FpShowParts(smr, rep, was); with = g_fpHide; } }
+    { static uint64_t with = 0; const uint64_t now = g_fpBodyOff.load() ^ (g_fpVisor ? 1ull << 63 : 0); if (with != now) { if (hidIn == smr) FpShowParts(smr, rep, was); with = now; } }
     const int hid = FpHideHeadParts(smr, rep, was, "Sam");
     g_fpSmrType = *reinterpret_cast<uint8_t**>(smr);  // from here on the head bone's name is known: other models can be judged
     int n = 0; FpRead(&n, smr + 0x60, 4);
