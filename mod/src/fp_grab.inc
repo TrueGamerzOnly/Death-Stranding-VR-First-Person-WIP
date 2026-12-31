@@ -74,7 +74,7 @@ static void FpGrabTick(uint8_t* sam) {
         const bool back = sam && g_fpOn && g_fpRack && !g_fpDs2 && !holds && !tips && now - w.t < 0.25 && w.back[h];
         if (back && !behind[h]) g_fpTapAt[h] = now;
         behind[h] = back;
-        XrSetPack(h, over, holds, back);
+        XrSetPack(h, over, holds, back); XrSetLow(h, sam && g_fpOn && !holds && now - w.t < 0.25 && w.back[h]);
         if (XrPackAsked(h) && holds) { until[h] = now + 1.0; sent[h] = 0; }
         if (until[h] > 0) {
             uint8_t busy = 7;
@@ -102,6 +102,7 @@ static void __fastcall H_FpRaw(uint8_t* ctrl) {
 }
 // The action prompts ("Activate Terminal" with its button): exe+0x3052e40(hud, dt) shows them. The list hangs on hud +0x80: eight of 0x40 bytes from +0x10 on.
 // Of each: +0x14 what it is for (EDSActionIconType, 8 = InteractTerminal), +0x20 the button's function (242 = Access), +0x38 shown or not.
+static std::atomic<double> g_fpBugAsk{-9.0}; static std::atomic<bool> g_fpBugEat{false};  // FP82: when a cryptobiote was last offered; 125 "Consume" (low health) instead of 126 "Pick Up", same button (measured 12-31)
 typedef void(__fastcall* FnFpPrompt)(uint8_t* o, float dt);
 static FnFpPrompt o_fpPrompt = nullptr;
 static void __fastcall H_FpPrompt(uint8_t* o, float dt) {
@@ -113,8 +114,9 @@ static void __fastcall H_FpPrompt(uint8_t* o, float dt) {
             if (shown && kind == 8 && func == 242) term = true;
             if (shown && func == 243 && (kind == 68 || kind == 67)) XrSetSprayTo(kind == 68 ? 1 : 2);  // FP74: "Point Backwards" / "Point Forwards" (measured 12-30)
     if (shown && func == 243 && kind == 153) XrSetGripped();  // FP71: the BTs' hands have him (measured 12-30)
-            if (shown) { if (func == 242) g_fpAskAt[0] = Now(); else if (func == 243 && kind == 5) g_fpAskAt[1] = Now(); else if (func == 220) g_fpRoomBack = Now(); else if (func == 243 && kind == 203) g_fpLouAsk = Now(); else if (func == 261 && kind == 177) g_fpAskAt[2] = Now(); }
+            if (shown) { if (func == 242 && (kind == 43 || kind == 125 || kind == 126)) { XrSetCollect(kind == 43 ? 1 : kind == 126 ? 2 : 3); if (kind != 43) { g_fpBugEat = kind == 125; g_fpBugAsk = Now(); } } else if (func == 242) g_fpAskAt[0] = Now(); else if (func == 243 && kind == 5) g_fpAskAt[1] = Now(); else if (func == 220) g_fpRoomBack = Now(); else if (func == 243 && kind == 203) g_fpLouAsk = Now(); else if (func == 261 && kind == 177) g_fpAskAt[2] = Now(); }
             const uint32_t is = shown ? kind << 12 | func : 0; if (is == old[i]) continue;
+            if ((old[i] >> 12) == 43 || (old[i] >> 12) == 125 || (old[i] >> 12) == 126) { static int gone = 0; if (gone++ < 100) Log("FPB prompt %d: kind %u is gone", i, old[i] >> 12); }
             old[i] = is; if (shown && says++ < 200) Log("FPB prompt %d: kind %u, function %u", i, kind, func);
         }
         if (term) g_fpTermAt = Now();
@@ -128,6 +130,12 @@ static void* __fastcall H_FpPlaced(uint8_t* o, float x) {
     uint8_t *d = nullptr, b[0x28]; int state = 0;
     if (FpRead(&state, o + 0x138, 4) && FpRead(&d, o + 0xf8, 8) && d && FpRead(b, d, sizeof b)) {
         FpRoomThing r; r.o = o; r.t = Now(); memcpy(&r.func, b + 4, 4); memcpy(r.p, b + 0x10, 24);
+        {   // FP80: what other things with a place there are (crystals?): each kind, function and state once in a while
+            uint32_t kind; memcpy(&kind, b, 4); static uint32_t seen[32] = {}; static double at[32] = {}; static int says = 0;
+            const uint32_t is = kind << 14 | uint32_t(r.func & 0xfff) << 2 | uint32_t(state & 3); int k = -1;
+            for (int i = 0; i < 32; ++i) { if (seen[i] == is) { k = i; break; } if (!seen[i] && k < 0) k = i; }
+            if (k >= 0 && (seen[k] != is || r.t - at[k] > 20) && says < 300) { seen[k] = is; at[k] = r.t; ++says; Log("FPB prompt with a place: kind %u, function %d, state %d, at %.2f %.2f %.2f", kind, r.func, state, r.p[0], r.p[1], r.p[2]); }
+        }
         if (r.func >= 292 && r.func <= 295) {
             g_fpRoomSeen = r.t;
             if (state != 2) return o_fpPlaced(o, x);
@@ -150,8 +158,9 @@ static void FpRawInstall() {
     if (s == MH_OK) s = MH_EnableHook(g_base + 0x26a0fa0);
     Log("FPB functions of the game: hook %s", MH_StatusToString(s));
 }
+static void FpCollectInstall();  // fp_collect.inc
 static void FpGrabInstall() {
-    FpRawInstall();
+    FpRawInstall(); FpCollectInstall();
     static const struct { uint32_t rva; uint8_t code[20]; } kCode[] = {
         {0x28ddd70, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x4c, 0x8b, 0x41, 0x50, 0x48, 0x8b, 0xd1, 0x49, 0x8b, 0x98, 0x40, 0x02, 0x00, 0x00}},
         {0x28b5f80, {0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9, 0x48, 0x8b, 0x49, 0x28, 0x8b, 0x91, 0x58, 0x53, 0x00, 0x00, 0x8b}},

@@ -250,10 +250,11 @@ static void FpKeysTick(uint8_t* sam) {
     if (learned) { static int was = 0; if (was != learned) { was = learned; Log("FPB the reload button is %04x, says the game", learned); } }
 }
 static double g_fpGo[3]; static std::atomic<bool> g_fpGoAsk{false};  // lab: fpgo x y z
+static void FpGrownTick(uint8_t* sam);  // fp_collect.inc
 // Game thread, once per frame: who Sam is.
 static void FpGameTick() {
     FpLineHold(!g_heldMenuOn && !(g_pCap60 && *g_pCap60));
-    if (!FpWanted()) { g_fpSam = nullptr; FpStateTick(nullptr); FpGrabTick(nullptr); return; }
+    if (!FpWanted()) { g_fpSam = nullptr; FpStateTick(nullptr); FpGrabTick(nullptr); FpGrownTick(nullptr); return; }
     uint8_t* sam = RpGetSam(), *rep = nullptr, *par = nullptr;
     if (sam && !(FpRead(&rep, sam + 0x60, 8) && FpRead(&par, sam + 0x70, 8))) sam = rep = par = nullptr;
     uint8_t* kind = nullptr;  // DSVehicleMotorbike, DSVehicleTruck
@@ -266,7 +267,7 @@ static void FpGameTick() {
     g_fpRep = rep;
     g_fpSam = sam;
     FpStateTick(sam); FpAmmoTick(sam); FpKeysTick(sam);
-    FpGrabTick(vehicle ? nullptr : sam);
+    FpGrabTick(vehicle ? nullptr : sam); FpGrownTick(vehicle ? nullptr : sam);
     // The game's own Entity_ExportedSetWorldTransform (exe+0x2361ea0, for its scripts): same place, turned about the vertical.
     const float by = g_fpTurnBy.exchange(0.0f);
     const bool go = g_fpGoAsk.exchange(false);

@@ -126,7 +126,7 @@ void XrSetMag(int state, bool near_ = false);  bool XrMagPull();  void XrSetCock
 bool XrByHand();  // both VR controllers are in the hands
 bool XrMagHeld();  // the left hand took one at the hip and is still closed
 bool XrLook();  // a throw: aim by the head
-int XrClimbHands();  void XrSetGripped();  void XrSetPod(bool out, bool can, int near_);  int XrPodHeld();  void XrSetStrand(bool on);  void XrSetStrapOnly(bool on);  void XrSetBody(float yaw, float drop, bool ok);  int XrStrapHeld();  // FP68: the BB's pod is off his chest, the game offers to take it off, the hands at it; which hands hold it (1 left, 2 right)
+int XrClimbHands();  int XrCollects();  void XrSetGripped();  void XrSetCollect(int kind);  void XrSetLow(int h, bool low);  void XrSetLeaf(int h, bool leaf);  void XrSetPod(bool out, bool can, int near_);  int XrPodHeld();  void XrSetStrand(bool on);  void XrSetStrapOnly(bool on);  void XrSetBody(float yaw, float drop, bool ok);  int XrStrapHeld();  // FP68: the BB's pod is off his chest, the game offers to take it off, the hands at it; which hands hold it (1 left, 2 right)
 
 bool XrClimb(int* way, bool* raw);  // a hand holds a ladder or rope: 1 up, -1 down, 0 stay; raw: the stick straight, else towards Sam's front
 bool XrPanelAsked();  // true once: the menu button wants the mod's menu opened or closed

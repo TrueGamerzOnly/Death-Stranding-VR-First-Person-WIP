@@ -27,7 +27,9 @@ struct Pose {
 struct Body { bool turned = false; float torso = 0, drop = 0.25f;  // FP69: which way the shoulders face in the room, how far they are under the eyes
     bool head = false, hand[2] = {}; float up = 0; Pose eyes, grip[2]; };  // up: the head against where it was recentred, metres
 //                          // OpenXR axes, one space
-struct World { bool spray = false; int sprayTo = 0; bool plant = false, gripped = false, strapOnly = false, pick[2] = {}, strand = false, lou = false, canLou = false, nearPod[2] = {}, nearMag = false, nearCock = false, armed = false, tips = false, panel = false, holds[2] = {}, over[2] = {}; int crouched = -1;
+struct World { bool low[2] = {}, leaf[2] = {}; int collect = 0, collects = 0;  // low: the hand is behind the lower back, rack or not; leaf: a plant is in it
+      // the game offers a crystal or a plant (1) or a cryptobiote (2; 3: to eat, his health is low) right now; it takes one (1 with the right hand, 2 the left)
+    bool spray = false; int sprayTo = 0; bool plant = false, gripped = false, strapOnly = false, pick[2] = {}, strand = false, lou = false, canLou = false, nearPod[2] = {}, nearMag = false, nearCock = false, armed = false, tips = false, panel = false, holds[2] = {}, over[2] = {}; int crouched = -1;
     // from the game's own player state (EDSPlayerActionStateExported, EDSPlayerActionFlagExported); false or -1 when it is not known
     int action = -1; bool ladder = false, rope = false, bb = false, reload = false, guard = false, unsteady = false, offer[2] = {}; double z = 0; int mag = -1, rounds = -1; bool bars = false, nearBar[2] = {}; int touch = 0; bool seat[2] = {}; int room = 0; };  // bars: Sam rides and it is known which hand is at the handlebar; touch: the open right hand is at 1 a terminal's plate, 2 something else to Access, 3 the platform of the room's elevator; seat: that hand is held out to a vehicle to get on; room: the function (292 to 295) of what the right hand is held out to in a private room
      // panel: the mod's own menu is open
@@ -299,7 +301,7 @@ protected:
 namespace ds2 {
 // FP42: the hand moves of that mod on top of our own buttons (vrpad.h). Runs before our map: a grip that a move uses is taken out of r, and what
 // the moves press comes back to be added to our map's result. On foot, except steering. No move fires while a package is in that hand, but the swing.
-struct Add { uint16_t buttons = 0; float lt = 0, rt = 0; bool strap = false, steady = false, fist = false; bool climbs = false, raw = true, look = false, dodge = false, items = false, reload = false, cargo = false, boost = false, hop = false, still = false, noGrab = false, mag = false, out = false, cock = false, belt[2] = {}, grip[2] = {}, bar[2] = {}, pod[2] = {}, lull = false; int way = 0;  // reload, cargo, boost, hop: the game's own functions, no buttons
+struct Add { uint16_t buttons = 0; float lt = 0, rt = 0; bool strap = false, steady = false, fist = false; bool climbs = false, raw = true, look = false, dodge = false, items = false, reload = false, cargo = false, boost = false, hop = false, still = false, noGrab = false, mag = false, out = false, cock = false, belt[2] = {}, grip[2] = {}, bar[2] = {}, pod[2] = {}, lull = false; int has = 0;  /* FP82: 1, 2: a crystal or plant is in the left, right hand; 4, 8: the game has just taken it; 16, 32: closed on a cryptobiote; 64, 128: puts it away; 256, 512: eats it */ int way = 0;  // reload, cargo, boost, hop: the game's own functions, no buttons
      float mx = 0, my = 0; };  // fist: the left hand is closed on nothing to aim with
 struct Moves : Map {
     bool back[2] = {};      // in: the hand is behind the lower back, where our own weapon rack is
@@ -377,6 +379,7 @@ struct Moves : Map {
         if (Thumb(b, r, now, w)) back_ = now + 0.12;
         if (Wave(b, r, now, w)) back_ = now + 0.25;
         Touch(b, r, now, w, o);
+        Collect(b, r, now, rise, w, o);
         Magazine(b, r, now, rise[0], w, o); Pouch(b, now, rise[0], w, o); Throw(b, r, now, w, o); Plant(b, r, now, w, o); Edge(b, r, now, rise, w, empty); Tap(b, r, now, w); List(b, r, now, w);
         if (w.unsteady) tipped_ = now;
         // His own blow leans him 19 degrees and a run up to 23 (simulator 12-29): that is no tipping over. Counted as one it ended the fight after every punch (straps taken, no dodge) and the sprint after its first moment.
@@ -399,10 +402,10 @@ struct Moves : Map {
         steady_ = o.steady;
         for (int h = 0; h < 2; ++h) Path(b, h, dt, now);
         const float push = std::sqrt(r.lx * r.lx + r.ly * r.ly);
-        if (!w.armed && empty && !tips) Punch(b, r, now);
+        if (!w.armed && empty && !tips && !Grabs(now)) Punch(b, r, now);
         Dodge(b, r, now, now < fight_ || o.steady, dt, o);
         for (int h = 0; h < 2; ++h) Swing(h, h ? r.rg : r.lg, h ? r.rt : r.lt, w, now);
-        Jump(b, now, empty && push > 0.4f); Run(b, now, !w.armed && empty && !falls && push > 0.7f);
+        Jump(b, now, empty && push > 0.4f && !Grabs(now)); Run(b, now, !w.armed && empty && !falls && push > 0.7f);
         for (int h = 0; h < 2; ++h) if (now < h_[h].keep) (h ? o.rt : o.lt) = 1;
         if ((!shut_[0] && !shut_[1]) || w.armed || tips || !empty) fight_ = 0;
         if (w.guard) fight_ = quiet_ = 0;  // the game offers to guard: then the fists are his hands
@@ -576,7 +579,7 @@ private:
     bool lulls_[2] = {}, lulled_ = false, atChest_ = false; double mids_ = 0, back__ = 0; float lullY_ = 0; int sway_ = 0;
     // The open right hand held low behind the back, fingers backwards: the cargo list (the game's InventoryMenu function, 247).
     void List(const Body& b, const VrRaw& r, double now, const World& w) {
-        const bool there = b.head && b.hand[1] && back[1] && !w.armed && !w.holds[1] && !w.tips && r.rg < 0.35f && r.rt < 0.2f && Dot(b.grip[1].Turn({0, -1, 0}), Front(b)) < -0.6f;
+        const bool there = b.head && b.hand[1] && back[1] && !put_ && !w.armed && !w.holds[1] && !w.tips && r.rg < 0.35f && r.rt < 0.2f && Dot(b.grip[1].Turn({0, -1, 0}), Front(b)) < -0.6f;
         // The hand has to have gone there itself. The body's front is only known from the head: looking far round makes hands in front count as behind.
         const V at = b.grip[1].p; const double dt = now - trailAt_; trailAt_ = now;
         if (dt < 0 || dt > 0.5 || !b.hand[1]) trail_ = at; else trail_ = trail_ + (at - trail_) * (1 - std::exp(-float(dt) / 0.5f));
@@ -645,6 +648,49 @@ private:
         // The prompt goes away while X is held, and a short X is another action (it detaches a carrier): once begun, until the menu is there (a carrier's takes almost 3 s; another mode ends the press).
         if (w.touch == 3) o.buttons |= 0x2000; else if (w.touch == 2) { if (now >= x_ && laid_ != touchAt_) { laid_ = touchAt_; xFrom_ = now; x_ = now + 4.0; } } else { xFrom_ = std::min(xFrom_, now); x_ = now + 0.1; }
     }
+    // FP81: chiral crystals, sandalweed and cryptobiotes: a hand reached down low (out to a side or ahead, or right down to the ground) closes while the game offers one,
+    // and is pulled up or in. Its button (X) is held from the pull on: a tap does nothing, 0.4 s take it (measured 12-31), and held on it takes one after another out of a
+    // nest, with the right and the left hand in turn. So: held as long as the hand stays closed and the game has more. Only begun on an offer: without one X is a punch.
+    // Cryptobiotes run and fly away from a slow hand: the closing hand is the grab, no pull, and it need not be that low. FP83: one per grab, put away behind the back.
+    static bool Low(const Body& b, int h, bool bug) { const V d = b.grip[h].p - b.eyes.p; return (-d.y > (bug ? 0.25f : 0.50f) && std::sqrt(d.x * d.x + d.z * d.z) > 0.40f) || (-d.y > 0.35f && -d.y - b.up > 1.05f); }
+    void Collect(const Body& b, const VrRaw& r, double now, const bool rise[2], const World& w, Add& o) {
+        bool took = false; for (int k = 0; k < 2; ++k) if (w.collects >> k & 1) { took = took || now - takenAt_[k] > 0.35; takenAt_[k] = now; }  // the flags are away for a moment now and then
+        for (int h = 0; h < 2; ++h) {
+            Grab& g = grab_[h];
+            if (!g.on) {
+                if (!shut_[h] || spent_[h]) g.shut = -9;
+                else if (rise[h] && b.head && b.hand[h] && !w.holds[h] && !(h && w.armed) && (!w.tips || w.collect) && !w.unsteady && !w.offer[h] && !back[h] && (h ? r.rt : r.lt) < 0.5f && Low(b, h, true)) { g.shut = now; g.deep = Low(b, h, false); }
+                if (now - g.shut < 0.6 && w.collect && (g.deep || w.collect >= 2)) { g = Grab{}; g.pull = g.bug = w.collect >= 2; g.eat = w.collect == 3; g.born = now; g.on = spent_[h] = tick[h] = true; g.eyes = b.eyes.p; g.far_ = Len(b.grip[h].p - g.eyes); said = h ? "right hand closed on it" : "left hand closed on it"; }
+                continue;
+            }
+            if (w.holds[h] || w.unsteady || (!shut_[h] && !g.x)) { g = Grab{}; continue; }
+            g.leaf = g.leaf || w.leaf[h];
+            if (g.bug || g.leaf) {  // FP83 (user): plants and cryptobiotes stay in the hand and are put away behind the lower back: X there, that is when the game takes them. Crystals go to dust in the hand, below.
+                //                     FP82: "Consume" instead of "Pick Up": in the fist until it is at the mouth, then X. Let go of 0.65 s after the game took it: held on, the next one is eaten too (1.2 s, measured)
+                if (!g.x) {
+                    if (now - g.born > 20) { g = Grab{}; continue; }
+                    if (g.eat ? w.collect != 3 || !b.head || !b.hand[h] || Len(Local(b, h) - V{0, -0.09f, -0.09f}) > 0.15f : w.collect != (g.bug ? 2 : 1) || !w.low[h]) continue;
+                    g.x = now; tick[h] = true; put_ = put_ || (h && !g.eat); said = g.eat ? "  at the mouth: eat" : "  behind the back: put away";
+                }
+                if (took && !g.n) { g.n = 1; g.live = now; tick[h] = true; if (!g.bug) kept__[h] = now + 1.0; said = g.eat ? "  eaten" : "  collected"; }
+                if (now - (g.n ? g.live : g.x) > (g.n ? 1.0 : 2.0)) { if (!g.n) said = "  not taken"; g = Grab{}; pulled__ = now; continue; }
+                if (!g.n || now - g.live < 0.65) o.buttons |= 0x4000;
+                continue;
+            }
+            if (w.collect == 3) { g = Grab{}; pulled__ = now; continue; }  // from now on X eats them: not without the mouth
+            if (!g.pull && b.hand[h]) { const float d = Len(b.grip[h].p - g.eyes); g.far_ = std::max(g.far_, d); g.pull = g.far_ - d > 0.07f; }
+            if (!g.pull) continue;
+            if (!g.x) { if (!w.collect || now - g.born < 0.12) continue; g.x = g.live = now; said = "  collect"; }  // by then it is known whether it is a plant
+            if (w.collect || w.collects) g.live = now;
+            if (took) { if (!g.bug) kept__[h] = now + 1.0; ++g.n; tick[h] = true; said = "  collected"; }
+            if (now - g.live > 1.0 || now - g.x > 20 || (!shut_[h] && (g.n || now - g.x > 1.2))) { if (!g.n) said = "  nothing collected"; g = Grab{}; pulled__ = now; continue; }
+            o.buttons |= 0x4000;
+        }
+        for (int h = 0; h < 2; ++h) o.has |= (grab_[h].on ? grab_[h].bug ? 16 : 1 : 0) << h | (now < kept__[h] ? 4 : 0) << h | (grab_[h].on && grab_[h].x && (grab_[h].bug || grab_[h].leaf) ? grab_[h].eat ? 256 : 64 : 0) << h;
+        if (!w.low[1]) put_ = false;
+    }
+    bool Grabs(double now) const { return grab_[0].on || grab_[1].on || now - pulled__ < 0.4; }  // the pull is no blow and no jump
+    struct Grab { bool on = false, pull = false, deep = false, bug = false, eat = false, leaf = false; V eyes; float far_ = 0; int n = 0; double born = 0, shut = -9, x = 0, live = 0; } grab_[2]; double takenAt_[2] = {-9, -9}; double pulled__ = -9, kept__[2] = {-9, -9}; bool put_ = false;  // put_: the right hand has just put something away there: opened, it does not ask for the cargo list
     // In a private room: the right hand held out to a thing and closed takes it: 292 to 295 are Y, X, A and B there.
     void Room(const Body& b, VrRaw& r, double now, const bool rise[2], const World& w, Add& o) {
         if (rise[1] && w.room && !w.armed && !w.holds[1] && b.head && b.hand[1] && Place(b, 1).ahead > 0.36f) { static const uint16_t kB[4] = {0x8000, 0x4000, 0x1000, 0x2000}; roomB_ = w.room >= 292 && w.room <= 295 ? kB[w.room - 292] : uint16_t(0); room_ = now + 0.2; took_ = spent_[1] = tick[1] = true; said = "hand held out and closed: takes it"; }

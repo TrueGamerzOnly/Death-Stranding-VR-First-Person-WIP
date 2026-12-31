@@ -64,6 +64,10 @@ Every button still works, so you only need the moves you like. To turn off the g
 | Do this | What happens |
 |---|---|
 | Close a hand on a package | Picks it up. Let go over your shoulder to put it on Sam's back |
+| Reach down low near a chiral crystal, close your hand and pull | It turns to dust in your hand: collected |
+| Reach down low near sandalweed, close your hand and put it behind your lower back | Collects it |
+| Close your hand on a cryptobiote at its nest and put it behind your lower back | Collects it. The others wait a moment for your next grab |
+| Health is low: close your hand on a cryptobiote and bring it to your mouth | Eats it |
 | Grip your backpack straps | Keeps your balance |
 | Grip the rungs or the rope | Climb hand over hand |
 | Swing your arms | Run |

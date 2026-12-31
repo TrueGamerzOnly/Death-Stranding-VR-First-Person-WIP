@@ -37,7 +37,7 @@ static std::atomic<int64_t> g_xrHandAhead{0}; static bool XrHand(int, XrEyePose*
 static bool XrHandReal(int h, XrEyePose* o, bool a = false, bool b = false) { return XrHand(h, o, a, b); } static void XrSetLefty(bool) {}
 static double s_beam[6]; static int s_beams = 0; static void FpHandBeam(const double* a, const double* b) { memcpy(s_beam, a, 24); memcpy(s_beam + 3, b, 24); ++s_beams; }
 #include "../src/fp.inc"
-static void FpGrabTick(uint8_t*) {} static void FpMagModel(uint8_t*, const FpPlace&) {} static void FpMagWhere(uint8_t*, FpPlace&) {} static void FpMagTick(uint8_t*, uint8_t*, uint8_t*) {} static void FpCockTick(uint8_t*) {}
+static void FpGrabTick(uint8_t*) {} static void FpGrownTick(uint8_t*) {} static void FpMagModel(uint8_t*, const FpPlace&) {} static void FpMagWhere(uint8_t*, FpPlace&) {} static void FpMagTick(uint8_t*, uint8_t*, uint8_t*) {} static void FpCockTick(uint8_t*) {}
 static uint8_t* g_samP; static uint8_t* RpGetSam() { return g_samP; }
 static int bad = 0;
 static void Check(bool ok, const char* w, double v = 0) { printf("%s  %s (%.4f)\n", ok ? "ok  " : "FAIL", w, v); if (!ok) ++bad; }

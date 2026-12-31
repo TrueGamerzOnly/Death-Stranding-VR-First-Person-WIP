@@ -41,6 +41,7 @@ static std::atomic<uint64_t> g_podAt{0}; static std::atomic<int> g_podNow{0}, g_
 static std::atomic<bool> g_sprayOut{false}; static std::atomic<int> g_sprayTo{0}; static std::atomic<uint64_t> g_sprayAt{0};  // FP74
 void XrSetSpray(bool on) { g_sprayOut = on; }  void XrSetSprayTo(int way) { g_sprayTo = way; g_sprayAt = NowUs(); }
 static std::atomic<uint64_t> g_grippedAt{0}; void XrSetGripped() { g_grippedAt = NowUs(); }
+static std::atomic<uint64_t> g_collectAt{0}; static std::atomic<int> g_collectKind{0}; void XrSetCollect(int kind) { g_collectKind = kind; g_collectAt = NowUs(); }  // FP80
 void XrSetPod(bool out, bool can, int near_) { g_podNow = (out ? 1 : 0) | (can ? 2 : 0) | (near_ & 3) << 2; g_podAt = NowUs(); }
 static std::atomic<bool> g_strapOnly{false}; static std::atomic<float> g_bodyYaw{0}, g_bodyDrop{0.25f}; static std::atomic<uint64_t> g_bodyAt{0}; static std::atomic<int> g_strapHeld{0};  // FP69
 void XrSetStrapOnly(bool on) { g_strapOnly = on; }  void XrSetBody(float yaw, float drop, bool ok) { g_bodyYaw = yaw; g_bodyDrop = drop; g_bodyAt = ok ? NowUs() : 0; }  int XrStrapHeld() { return XrRunning() ? g_strapHeld.load() : 0; }
@@ -57,6 +58,8 @@ void XrSetTouch(int what) { g_touchWhat = what; g_touchAt = what ? NowUs() : 0; 
 void XrSetSeat(bool l, bool r) { g_seatAt[0] = l ? NowUs() : 0; g_seatAt[1] = r ? NowUs() : 0; }
 static std::atomic<int> g_roomFunc{0}; void XrSetRoom(int f) { g_roomFunc = f; g_roomAt = f ? NowUs() : 0; }
 bool XrLook() { return g_padLook.load(); }
+static std::atomic<bool> g_handLow[2]{}, g_handLeaf[2]{}; void XrSetLow(int h, bool low) { g_handLow[h] = low; } void XrSetLeaf(int h, bool leaf) { g_handLeaf[h] = leaf; }  // FP83
+static std::atomic<int> g_padHas{0}; int XrCollects() { return g_padHas.load(); }  // FP82
 int XrClimbHands() { return g_padClimb.load() >> 4 & 3; }  // 1 the left, 2 the right one holds a ladder or rope
 bool XrClimb(int* way, bool* raw) { const int c = g_padClimb.load(); *way = c & 4 ? 1 : c & 8 ? -1 : 0; *raw = (c & 2) != 0; return (c & 1) != 0; }
 bool XrPanelAsked() { return g_panelAsked.exchange(false); }
@@ -157,7 +160,8 @@ static void PadBody(ds2::Body& b, ds2::World& w, bool mirror = true) {  // mirro
     if (b.hand[0] && b.hand[1]) g_handsAt = NowUs();
     w.bars = NowUs() - g_barAt.load() < 700000; for (int h = 0; h < 2; ++h) w.nearBar[h] = w.bars && (g_barNear.load() >> h & 1); w.touch = NowUs() - g_touchAt.load() < 300000 ? g_touchWhat.load() : 0; w.room = NowUs() - g_roomAt.load() < 300000 ? g_roomFunc.load() : 0; for (int h = 0; h < 2; ++h) w.seat[h] = NowUs() - g_seatAt[h].load() < 300000;
     if (NowUs() - g_podAt.load() < 2000000) { const int k = g_podNow.load(); w.lou = k & 1; w.canLou = k & 2; w.nearPod[0] = k & 4; w.nearPod[1] = k & 8; }
-    w.gripped = NowUs() - g_grippedAt.load() < 500000;
+    for (int h = 0; h < 2; ++h) { w.low[h] = g_handLow[h].load(); w.leaf[h] = g_handLeaf[h].load(); }
+    w.gripped = NowUs() - g_grippedAt.load() < 500000; w.collect = NowUs() - g_collectAt.load() < 120000 ? g_collectKind.load() : 0;
     w.strand = g_strandOut.load(); w.plant = g_plantOut.load(); w.spray = g_sprayOut.load(); w.sprayTo = NowUs() - g_sprayAt.load() < 150000 ? g_sprayTo.load() : 0; w.strapOnly = g_strapOnly.load();
     if (NowUs() - g_bodyAt.load() < 300000) { b.turned = true; b.torso = flip ? -g_bodyYaw.load() : g_bodyYaw.load(); b.drop = g_bodyDrop.load(); }
     w.armed = (g_worldArmed.load() || w.strand) && !w.holds[1]; w.tips = g_worldTips.load(); w.panel = g_worldPanel.load(); w.crouched = g_worldCrouched.load(); w.mag = g_magState.load(); w.nearMag = g_magNear.load(); w.nearCock = g_cockNear.load(); w.rounds = PadRounds();
@@ -166,7 +170,7 @@ static void PadBody(ds2::Body& b, ds2::World& w, bool mirror = true) {  // mirro
         const auto on = [&](int k) { return s.known && (s.f[k / 32] >> (k % 32) & 1) != 0; };
         w.action = s.action; w.z = s.z; w.ladder = s.action == 19; w.rope = s.action == 9; w.bb = s.action == 5;  // Elude, RopeMove, CareForBB
         w.gripped = w.gripped || on(182) || on(183) || on(184);  // HUNTER_SWINGING: the prompt is away while he swings
-        w.reload = on(85); w.guard = on(111) || on(112); w.unsteady = on(207) || on(209); w.offer[0] = on(155); w.offer[1] = on(154); w.pick[0] = on(153) || on(146); w.pick[1] = on(152) || on(146);
+        w.collects = (on(152) ? 1 : 0) | (on(153) ? 2 : 0); w.reload = on(85); w.guard = on(111) || on(112); w.unsteady = on(207) || on(209); w.offer[0] = on(155); w.offer[1] = on(154); w.pick[0] = on(153) || on(146); w.pick[1] = on(152) || on(146);
     } else if (s.at && NowUs() - s.at < 2000000 && s.action == 5) { w.action = 5; w.bb = true; }  // the game stood still for a moment: he has the BB still
 }
 static VrPad PadDs2(ds2::Map& m, const VrRaw& raw, int mode) {
@@ -218,7 +222,7 @@ static void PadSync() {  // XR thread, after xrWaitFrame
     if (lefty && (mode == 0 || mode >= 3)) { std::swap(w.lt, w.rt); std::swap(w.lg, w.rg); }
     g_strapHeld = live ? (add.belt[0] ? 1 : 0) | (add.belt[1] ? 2 : 0) : 0;
     map.items = add.items; g_magHeld = live && add.mag; g_magPull = live && add.out; g_cockHeld = live && add.cock; g_podHeld = live ? (add.pod[0] ? 1 : 0) | (add.pod[1] ? 2 : 0) : 0; for (int h = 0; h < 2; ++h) g_barHeld[h] = live && add.bar[h];
-    g_padSteady = add.steady; g_padStill = add.still; g_padLook = add.look; g_padFunc = live ? (add.reload ? 1u : 0u) | (add.cargo ? 2u : 0u) | (add.boost ? 4u : 0u) | (add.hop ? 8u : 0u) | (add.noGrab ? 16u : 0u) : 0u; g_padClimb = add.climbs ? 1 | (add.raw ? 2 : 0) | (add.way > 0 ? 4 : add.way < 0 ? 8 : 0) | (add.grip[0] ? 16 : 0) | (add.grip[1] ? 32 : 0) : 0;
+    g_padHas = live ? add.has : 0; g_padSteady = add.steady; g_padStill = add.still; g_padLook = add.look; g_padFunc = live ? (add.reload ? 1u : 0u) | (add.cargo ? 2u : 0u) | (add.boost ? 4u : 0u) | (add.hop ? 8u : 0u) | (add.noGrab ? 16u : 0u) : 0u; g_padClimb = add.climbs ? 1 | (add.raw ? 2 : 0) | (add.way > 0 ? 4 : add.way < 0 ? 8 : 0) | (add.grip[0] ? 16 : 0) | (add.grip[1] ? 32 : 0) : 0;
     VrPad p = theirs ? live ? PadDs2(map2, w, mode == 4 ? 0 : mode) : VrPad{} : ds2::Join(map.Step(w, NowUs() / 1e6, mode == 3 ? 1 : mode), add);
     if (!theirs && live && g_padMoves.load()) { static ds2::Pointer point; ds2::Body b; ds2::World pw; PadBody(b, pw, false); const bool was = point.on; point.Step(map.Wheel(), b, NowUs() / 1e6, p); if (point.tick) { point.tick = false; g_padTick[1] = true; } static int says = 0; if (point.on && !was && says++ < 100) Log("MOVE the right hand picks from the wheel"); }
     if (theirs && live && lefty && mode == 3 && p.lx != w.lx) p.lx = -p.lx;

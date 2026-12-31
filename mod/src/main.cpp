@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP79"
-#define MOD_VERSION_W L"1.2 FP79"
+#define MOD_VERSION "1.2 FP83"
+#define MOD_VERSION_W L"1.2 FP82"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -8075,6 +8075,7 @@ static void SetEffectViewTables(int mode) {
 #include "fp_scan.inc"
 #include "fp_area.inc"
 #include "fp_grab.inc"
+#include "fp_collect.inc"
 #include "fp_mesh.inc"
 #include "fp_mag.inc"
 

@@ -50,6 +50,42 @@ static void Fp66Test() {
     { Own g; g.mode = 0; g.w.room = 294; g.b.grip[1].p = {0.1f, 1.35f, -0.55f}; g.Run(0.3); Check(!(g.a.buttons & 0x1000), "in the room, hand held out: nothing yet"); g.r.rg = 1; g.Run(0.1); Check((g.a.buttons & 0x1000) != 0, "  closed: takes it"); g.Run(0.4); Check(!(g.a.buttons & 0x1000), "  once"); }
     { Own g; g.r.lg = 1; g.Run(0.3); g.w.seat[0] = true; g.Run(0.3); Check(!(g.a.buttons & 0x4000), "a hand that was closed before: nothing"); }
 }
+static void Fp80Test() {
+    printf("-- FP81: crystals, plants and cryptobiotes: closed on low down, pulled\n");
+    const auto X = [](Own& g) { return (g.o.buttons & 0x4000) != 0; };
+    const auto Shut = [](Own& g, int h, float v) { (h ? g.r.rg : g.r.lg) = v; };
+    for (int h = 0; h < 2; ++h) { const float s = h ? 1.0f : -1.0f; const V low{0.50f * s, 0.90f, -0.10f}, up{0.42f * s, 1.05f, -0.12f};
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); g.Run(1); Check(!(g.all & 0x4000), "open hand low: nothing yet"); Shut(g, h, 1); g.Run(1); Check(!(g.all & 0x4000), "  closed on it: still nothing"); Check((h ? g.o.rt : g.o.lt) < 0.1f, "  and no hand on the strap");
+          g.Go(h, up, 0.2); g.Run(0.1); Check(X(g), "  pulled: X is held"); g.w.collect = 0; g.Run(0.3); Check(X(g), "  the prompt goes: held on"); g.w.collects = 1; g.Run(1); Check(X(g), "  taken, hand still closed: held on for more");
+          g.w.collect = 1; g.w.collects = 3; g.Run(0.5); g.w.collect = 0; g.Run(1.5); Check(X(g), "  the next one too"); g.w.collects = 0; g.Run(1.3); Check(!X(g), "  the nest is empty: let go"); g.w.collect = 1; g.all = 0; g.Run(1); Check(!(g.all & 0xF000), "  a new one needs a new grab"); }
+        { Own g; g.w.collect = 2; g.Go(h, {0.50f * s, 1.25f, -0.10f}, 0.3); g.Run(1); Check(!(g.all & 0x4000), "a cryptobiote, open hand: nothing"); Shut(g, h, 1); g.Run(1); g.Go(h, up, 0.3); g.Run(1); Check(!(g.all & 0x4000) && g.a.has == 16 << h, "  closed: stays in the hand, not taken yet");
+          g.w.low[h] = g.m.back[h] = true; g.Go(h, {0.10f * s, 0.95f, 0.20f}, 0.3); g.Run(0.1); Check(X(g) && g.a.has == (16 | 64) << h, "  behind the lower back: X, put away"); g.Run(0.3); g.w.collects = 1; g.w.collect = 0; g.Run(0.3); g.w.collects = 0; g.w.collect = 2; g.Run(0.5); Check(!X(g), "  let go before the next one's turn"); g.all = 0; g.Run(2); Check(!(g.all & 0xF000) && g.a.has == 0, "  one grab, one put away");
+          Shut(g, h, 0); bool list = false; for (int i = 0; i < 120; ++i) { g.One(); list = list || g.a.cargo; } Check(!list, "  the hand opened there: no cargo list"); g.w.low[h] = g.m.back[h] = false; g.Go(h, low, 0.4); Shut(g, h, 1); g.Run(0.2); Check(g.a.has == 16 << h, "  the next grab gets the next one"); }
+        { Own g; g.w.collect = 2; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.3); Shut(g, h, 0); g.Run(0.1); Check(g.a.has == 0 && !(g.all & 0x4000), "a cryptobiote let go of on the way: swims off"); }
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.05); g.w.leaf[h] = true; g.Go(h, up, 0.2); g.Run(1); Check(!(g.all & 0x4000) && g.a.has == 1 << h, "a plant pulled: stays in the hand"); g.w.low[h] = true; g.Go(h, {0.10f * s, 0.95f, 0.20f}, 0.3); g.Run(0.1); Check(X(g), "  behind the lower back: put away"); Shut(g, h, 0); g.Run(0.3); Check(X(g), "  opened there: held until it is taken"); g.w.collects = 1; g.w.collect = 0; g.Run(0.1); Check((g.a.has & 4 << h) != 0, "  taken"); g.w.leaf[h] = false; g.w.collects = 0; g.Run(1.5); g.all = 0; g.Run(1); Check(!(g.all & 0xF000) && g.a.has == 0, "  over"); }
+        { Own g; g.w.collect = 2; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.3); g.w.collect = 0; g.w.low[h] = true; g.Run(0.5); Check(!(g.all & 0x4000), "behind the back without an offer: never X (it would punch)"); g.w.collect = 3; g.Run(0.5); Check(!(g.all & 0x4000), "  only one to eat offered: not eaten there"); }
+        { Own g; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.3); g.w.collect = 2; g.Run(0.1); Check(g.a.has == 16 << h, "closed a moment too early: still got it"); }
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, up, 0.05); g.Run(0.1); Check(X(g), "a quick pull"); Shut(g, h, 0); g.Run(0.3); Check(X(g), "  opened at once: held on until it is taken"); g.w.collects = 1; g.Run(0.1); Check(!X(g), "  taken: let go"); g.all = 0; g.w.collects = 0; g.w.collect = 0; g.Run(2); Check(!(g.all & 0xF000), "  and no punch after it"); }
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.3); Shut(g, h, 0); g.Run(0.1); g.Go(h, up, 0.2); g.Run(1); Check(!(g.all & 0x4000), "opened before the pull: nothing"); }
+        { Own g; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, up, 0.2); g.Run(1); Check(!(g.all & 0x4000), "without an offer: never X (it would punch)"); }
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.2); g.w.collect = 0; g.Go(h, up, 0.2); g.Run(1); Check(!(g.all & 0x4000), "it got away before the pull: nothing"); g.w.collect = 1; g.Run(0.1); Check(X(g), "  the next one comes by: taken"); }
+        { Own g; g.w.collect = 1; g.Go(h, {0.50f * s, 1.45f, -0.10f}, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, {0.40f * s, 1.55f, -0.10f}, 0.2); g.Run(1); Check(!(g.all & 0x4000), "closed high up: nothing"); }
+        { Own g; g.w.collect = 1; g.w.holds[h] = true; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, up, 0.2); g.Run(1); Check(!(g.all & 0x4000), "a package in that hand: nothing"); }
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, up, 0.2); g.Run(2); Shut(g, h, 0); g.Run(0.1); Check(!X(g), "never taken, opened: let go"); } }
+    { Own g; g.w.collect = 1; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); Check(g.a.has == 0, "the thing itself: open hand, not in it"); g.r.rg = 1; g.Run(0.1); Check(g.a.has == 2, "  closed: in the right hand"); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.w.collects = 1; g.w.collect = 0; g.Run(0.1); Check(g.a.has == 10, "  taken: still there while it goes"); g.r.rg = 0; g.Run(0.1); Check(g.a.has == 8, "  opened"); g.w.collects = 0; g.Run(1.1); Check(g.a.has == 0, "  over"); }
+    { Own g; g.w.collect = 1; g.Go(0, {-0.50f, 0.90f, -0.10f}, 0.3); g.r.lg = 1; g.Run(0.1); Check(g.a.has == 1, "  in the left hand"); g.r.lg = 0; g.Run(0.1); Check(g.a.has == 0, "  let go of before the pull: back"); }
+    { Own g; g.w.collect = 2; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); Check(g.a.has == 32, "  a cryptobiote: told apart"); }
+    for (int h = 0; h < 2; ++h) { const float s = h ? 1.0f : -1.0f; const V low{0.50f * s, 0.90f, -0.10f}, lips{0.02f * s, 1.50f, -0.12f}; auto Shut = [&](Own& g, float v) { (h ? g.r.rg : g.r.lg) = v; }; auto X = [](Own& g) { return (g.o.buttons & 0x4000) != 0; };
+      { Own g; g.w.collect = 3; g.Go(h, low, 0.3); Shut(g, 1); g.Run(1.0); Check(!(g.all & 0x4000) && g.a.has == (h ? 32 : 16), "low health: a cryptobiote in the fist, not eaten yet"); g.Go(h, lips, 0.4); g.Run(0.1); Check(X(g), "  at the mouth: X"); g.Run(0.35);
+        g.w.collects = 1; g.w.collect = 0; g.Run(0.5); Check(X(g), "  taken: held a moment more"); g.Run(0.3); Check(!X(g) && g.a.has == (h ? 32 | 512 : 16 | 256), "  let go before the next one's turn"); g.w.collect = 3; g.all = 0; g.Run(2); Check(!(g.all & 0x4000) && g.a.has == 0, "  one grab, one bite"); Check(!(g.o.buttons & 0x0200), "  and no breath held"); }
+      { Own g; g.w.collect = 3; g.Go(h, low, 0.3); Shut(g, 1); g.Run(0.3); Shut(g, 0); g.Run(0.1); g.Go(h, lips, 0.3); g.Run(0.5); Check(!(g.all & 0x4000) && g.a.has == 0, "  opened on the way: swims off, nothing eaten"); }
+      { Own g; g.w.collect = 3; g.Go(h, lips, 0.3); g.all = 0; Shut(g, 1); g.Run(0.5); Check(!(g.all & 0x4000), "  closed at the mouth without one: nothing eaten"); }
+      { Own g; g.w.collect = 2; g.Go(h, low, 0.3); Shut(g, 1); g.Run(0.3); g.Go(h, lips, 0.3); g.Run(0.5); Check(!X(g) && !(g.all & 0x4000), "  health is fine: nothing eaten at the mouth"); } }
+    { Own g; g.b.eyes.p = {0, 1.0f, -0.2f}; g.b.up = -0.6f; g.b.grip[1].p = {0.1f, 0.35f, -0.3f}; g.w.collect = 1; g.Run(0.2); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.1f, 0.55f, -0.3f}, 0.2); g.Run(0.1); Check(X(g), "bent down to it, pulled up from the ground: X is held"); }
+    { Own g; g.w.collect = 1; g.w.tips = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(0.1); Check((g.o.buttons & 0x4000) != 0, "on a slope he leans: collects all the same"); }
+    { Own g; g.w.collect = 1; g.w.unsteady = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(1); Check(!(g.all & 0x4000), "Sam is falling: nothing"); }
+    { Own g; g.w.collect = 1; g.w.armed = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(1); Check(!(g.all & 0x4000), "the gun hand: nothing"); g.Go(0, {-0.50f, 0.90f, -0.10f}, 0.3); g.r.lg = 1; g.Run(0.2); g.Go(0, {-0.42f, 1.05f, -0.12f}, 0.2); g.Run(0.1); Check(X(g), "  the free hand: takes it"); }
+}
 static void Fp73Test() {
     printf("-- FP73: a ladder put down by hand\n");
     auto out = [](Own& g) { g.w.plant = true; g.r.lt = 1; g.b.grip[1].p = {0.15f, 1.35f, -0.42f}; g.Run(0.8); g.all = 0; };
@@ -246,7 +282,7 @@ static void MovesTest() {
     { Rig g; g.mode = 3; g.r.rt = 0.7f; g.r.lg = g.r.rg = 1; g.b.grip[0].p = {-0.2f, 1.2f, -0.4f}; g.b.grip[1].p = {0.2f, 1.2f, -0.4f}; g.Run(0.1); Check(g.o.rt == 0.7f && g.o.lt == 0 && g.o.lx == 0, "vehicle: the triggers are the pedals"); g.b.grip[0].p.y = 1.3f; g.b.grip[1].p.y = 1.1f; g.Run(0.1); Check(g.o.lx > 0.7f, "  right hand down: turns right"); g.r.lx = -0.5f; g.Run(0.05); Check(g.o.lx == -0.5f, "  the thumb wins"); }
     { Rig g; g.b.head = g.b.hand[0] = g.b.hand[1] = false; g.r.lg = 1; g.r.a = true; g.Run(0.1); Check(g.o.lt == 1 && g.o.buttons == 0x8000, "headset or hands not seen: the buttons still work"); }
     Fp66Test();
-    Fp73Wheel(); Fp73Rack(); Fp74Test(); Fp73Test(); Fp71Test();
+    Fp73Wheel(); Fp73Rack(); Fp74Test(); Fp80Test(); Fp73Test(); Fp71Test();
     MovesTest();
     printf("%d failed\n", bad);
     return bad != 0;
