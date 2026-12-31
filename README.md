@@ -4,7 +4,7 @@ Play Death Stranding Director's Cut in first person with your own hands. It is b
 
 **[Download the latest version](https://github.com/TrueGamerzOnly/Death-Stranding-VR-First-Person-WIP/releases/latest)**
 
-**This is a test version.** Expect bugs. So far it has been played on one PC.
+**This is a test version.** Expect bugs.
 
 ## What you need
 
@@ -78,6 +78,18 @@ Every button still works, so you only need the moves you like. To turn off the g
 | Both hands around the pod | Take out the BB, then rock it to soothe it |
 | Right hand on a terminal | Uses it |
 
+## Left-handed
+
+New in FP77, and off by default. Hold both thumbsticks in to open the mod's menu, set 1ST PERSON > Left-handed to On, then restart the game. Turning it off works at once.
+
+- Sam and everything he wears or holds become a mirror image. The world, the signs and the map stay as they are. Text on his suit and gear is backwards.
+- The gun is in your left hand: shoot with the left trigger, aim with the right one.
+- Hand moves change sides too. Where this page says right hand, use your left, and the other way round. The magazines are at your right hip.
+- The thumbsticks and A, B, X and Y stay where they are. In menus and vehicles the triggers and grips do too, so gas is still the right trigger.
+- In cutscenes Sam is right-handed, as the game made him.
+
+This mode is brand new and has only been tested in a simulator, not in a headset. Trucks, the rope, the strand, picking up packages, the BB pod, and the sticky and Bola guns have not been tried left-handed yet. Please report what looks or feels wrong.
+
 ## Make it yours
 
 Hold both thumbsticks in for half a second to open the mod's menu. The first choice listed is the default.
@@ -86,6 +98,7 @@ Hold both thumbsticks in for half a second to open the mod's menu. The first cho
 
 | Setting | Choices |
 |---|---|
+| Left-handed | Off, or On: see [Left-handed](#left-handed). Needs a restart to turn on |
 | Hide Sam's head | Not hat, hood: you see his hat and hood around your view, and they move with your head. All: nothing on his head is shown. Off: nothing is hidden |
 | Glasses | On: the glasses he wears are in front of your eyes. Clear lenses: only the frame, without the tint. Off. Needs Hide Sam's head on Not hat, hood |
 | Hood and hat back | How far back they sit, 7 cm. Raise it to see more |
@@ -150,6 +163,7 @@ The MENU tab moves and resizes the menu itself. Recenter and the third person se
 
 - Trucks can show grey patches in the left eye.
 - The repair spray's mist is drawn a little to the right of where the can points. The repair goes where you aim.
+- Glasses can flicker or vanish for a moment while you throw a grenade.
 - Cutscenes and some close-ups use the game's own camera.
 
 ## Something not working?

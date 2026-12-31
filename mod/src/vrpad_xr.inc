@@ -63,6 +63,10 @@ bool XrPanelAsked() { return g_panelAsked.exchange(false); }
 bool XrTick(int h) { return g_padTick[h].exchange(false); }
 bool XrPackAsked(int h) { return g_packAsked[h].exchange(false); }
 static std::atomic<float> g_buzz[2]{};
+// Left-handed: Sam is drawn as his mirror image, so his right hand is the player's left one. Everything after this file goes on speaking of Sam's hands.
+static std::atomic<bool> g_padLefty{false};
+void XrSetLefty(bool on) { if (g_padLefty.exchange(on) != on) Log("VRPAD hands %s", on ? "swapped: left-handed" : "as usual"); }
+static int PadReal(int h) { return g_padLefty.load() ? 1 - h : h; }
 void XrSetBuzz(float left, float right) { g_buzz[0] = left; g_buzz[1] = right; }
 static XrAction g_act[kActs];
 static XrSpace g_aimSpace[4];  // aim left, right, grip left, right
@@ -128,7 +132,7 @@ static void PadStick(int a, float* x, float* y, bool* live) { XrActionStateGetIn
 static void PadBuzz(bool live) {  // each short push is replaced by the next one, so the strength can change while it goes on
     static float was[2] = {}; static uint64_t at[2] = {}; static int says = 0;
     for (int h = 0; h < 2; ++h) {
-        const float v = live ? g_buzz[h].load() : 0.0f; const uint64_t now = NowUs();
+        const float v = live ? g_buzz[PadReal(h)].load() : 0.0f; const uint64_t now = NowUs();
         XrHapticActionInfo hi{XR_TYPE_HAPTIC_ACTION_INFO}; hi.action = g_act[kABuzzL + h];
         if (v <= 0.01f) { if (was[h] > 0) p_xrStopHapticFeedback(g_sess, &hi); was[h] = 0; continue; }
         if (std::fabs(v - was[h]) < 0.04f && now - at[h] < 40000) continue;
@@ -140,7 +144,7 @@ static void PadBuzz(bool live) {  // each short push is replaced by the next one
 }
 static std::atomic<uint64_t> g_handsAt{0};
 bool XrByHand() { return XrRunning() && NowUs() - g_handsAt.load() < 500000; }
-static void PadBody(ds2::Body& b, ds2::World& w) {
+static void PadBody(ds2::Body& b, ds2::World& w, bool mirror = true) {  // mirror: for a left-handed player the gestures see him in a mirror, so all of them work as for the right hand
     XrVector3f p{}; XrQuaternionf q{};
     if (HeadIn(CurSpace(), g_predicted.load(), &p, &q)) { b.head = true; b.up = p.y; b.eyes.p = {p.x, p.y, p.z}; b.eyes.q[0] = q.x; b.eyes.q[1] = q.y; b.eyes.q[2] = q.z; b.eyes.q[3] = q.w; }
     for (int h = 0; h < 2; ++h) {
@@ -148,12 +152,14 @@ static void PadBody(ds2::Body& b, ds2::World& w) {
         if (XrHand(h, &g, true)) { b.hand[h] = true; b.grip[h].p = {g.px, g.py, g.pz}; b.grip[h].q[0] = g.qx; b.grip[h].q[1] = g.qy; b.grip[h].q[2] = g.qz; b.grip[h].q[3] = g.qw; }
         w.holds[h] = g_packHolds[h].load(); w.over[h] = g_packOver[h].load();
     }
+    const bool flip = mirror && g_padLefty.load();
+    if (flip) { auto over = [](auto& e) { e.p.x = -e.p.x; e.q[1] = -e.q[1]; e.q[2] = -e.q[2]; }; over(b.eyes); over(b.grip[0]); over(b.grip[1]); }
     if (b.hand[0] && b.hand[1]) g_handsAt = NowUs();
     w.bars = NowUs() - g_barAt.load() < 700000; for (int h = 0; h < 2; ++h) w.nearBar[h] = w.bars && (g_barNear.load() >> h & 1); w.touch = NowUs() - g_touchAt.load() < 300000 ? g_touchWhat.load() : 0; w.room = NowUs() - g_roomAt.load() < 300000 ? g_roomFunc.load() : 0; for (int h = 0; h < 2; ++h) w.seat[h] = NowUs() - g_seatAt[h].load() < 300000;
     if (NowUs() - g_podAt.load() < 2000000) { const int k = g_podNow.load(); w.lou = k & 1; w.canLou = k & 2; w.nearPod[0] = k & 4; w.nearPod[1] = k & 8; }
     w.gripped = NowUs() - g_grippedAt.load() < 500000;
     w.strand = g_strandOut.load(); w.plant = g_plantOut.load(); w.spray = g_sprayOut.load(); w.sprayTo = NowUs() - g_sprayAt.load() < 150000 ? g_sprayTo.load() : 0; w.strapOnly = g_strapOnly.load();
-    if (NowUs() - g_bodyAt.load() < 300000) { b.turned = true; b.torso = g_bodyYaw.load(); b.drop = g_bodyDrop.load(); }
+    if (NowUs() - g_bodyAt.load() < 300000) { b.turned = true; b.torso = flip ? -g_bodyYaw.load() : g_bodyYaw.load(); b.drop = g_bodyDrop.load(); }
     w.armed = (g_worldArmed.load() || w.strand) && !w.holds[1]; w.tips = g_worldTips.load(); w.panel = g_worldPanel.load(); w.crouched = g_worldCrouched.load(); w.mag = g_magState.load(); w.nearMag = g_magNear.load(); w.nearCock = g_cockNear.load(); w.rounds = PadRounds();
     AcquireSRWLockShared(&g_samLock); const auto s = g_samNow; ReleaseSRWLockShared(&g_samLock);
     if (s.at && NowUs() - s.at < 300000) {
@@ -176,7 +182,7 @@ static VrPad PadDs2(ds2::Map& m, const VrRaw& raw, int mode) {
 static ds2::Add PadMoves(ds2::Moves& m, VrRaw& r, int mode) {
     ds2::Body b; ds2::World w; PadBody(b, w);
     static bool felt[2] = {};  // a thumb was felt once: this controller has the sensors
-    for (int h = 0; h < 2; ++h) { bool live = false; const bool on = PadBool(kAThumbL + h, &live); felt[h] = felt[h] || on; m.thumbOff[h] = live && felt[h] && !on; m.back[h] = g_packBack[h].load(); }
+    for (int h = 0; h < 2; ++h) { bool live = false; const bool on = PadBool(kAThumbL + PadReal(h), &live); felt[h] = felt[h] || on; m.thumbOff[h] = live && felt[h] && !on; m.back[h] = g_packBack[h].load(); }
     const ds2::Add a = m.Do(r, NowUs() / 1e6, mode, b, w);
     if (m.said) { static int says = 0; if (says++ < 500) Log("MOVE %s", m.said); m.said = nullptr; }
     if (a.climbs) { static double at = 0; static int n = 0; const double now = NowUs() / 1e6; if (now - at > 0.1 && n < 600) { at = now; ++n; Log("CLIMB way %d, raw %d, height %.3f, action %d, hands %.2f %.2f, grips %.1f %.1f", a.way, a.raw ? 1 : 0, w.z, w.action, b.grip[0].p.y, b.grip[1].p.y, r.lg, r.rg); } }
@@ -188,12 +194,13 @@ static void PadSync() {  // XR thread, after xrWaitFrame
     if (!g_padOk.load()) return;
     XrActiveActionSet as{g_actSet, XR_NULL_PATH};
     XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO}; si.countActiveActionSets = 1; si.activeActionSets = &as;
-    bool live = false; VrRaw w;
+    bool live = false, lefty = false; VrRaw w;
     if (p_xrSyncActions(g_sess, &si) == XR_SUCCESS) {
         PadStick(kAStickL, &w.lx, &w.ly, &live); PadStick(kAStickR, &w.rx, &w.ry, &live);
         w.lt = PadFloat(kATrigL, &live); w.rt = PadFloat(kATrigR, &live); w.lg = PadFloat(kAGripL, &live); w.rg = PadFloat(kAGripR, &live);
         w.a = PadBool(kAa, &live); w.b = PadBool(kAb, &live); w.x = PadBool(kAx, &live); w.y = PadBool(kAy, &live); w.menu = PadBool(kAMenu, &live); w.l3 = PadBool(kAL3, &live); w.r3 = PadBool(kAR3, &live);
         for (int h = 0; h < 2; ++h) { XrActionStateGetInfo g{XR_TYPE_ACTION_STATE_GET_INFO}; g.action = g_act[kAAimL + h]; XrActionStatePose s{XR_TYPE_ACTION_STATE_POSE}; g_handLive[h] = XR_SUCCEEDED(p_xrGetActionStatePose(g_sess, &g, &s)) && s.isActive; }
+        lefty = g_padLefty.load(); if (lefty) { std::swap(w.lt, w.rt); std::swap(w.lg, w.rg); }  // sticks and buttons stay where they are
     } else g_handLive[0] = g_handLive[1] = false;
     if (live != was) { was = live; Log("VRPAD controllers %s", live ? "in use" : "not in use"); if (!live) { map = VrPadMap{}; map2 = ds2::Map{}; moves = ds2::Moves{}; } }
     PadBuzz(live);
@@ -205,12 +212,16 @@ static void PadSync() {  // XR thread, after xrWaitFrame
         foot = mode == 1;
     } const bool theirs = g_padDs2.load();
     static bool theirsWas = theirs; if (theirs != theirsWas) { theirsWas = theirs; map = VrPadMap{}; map2 = ds2::Map{}; }
-    ds2::Add add; if (!theirs && live && g_padMoves.load()) { const VrRaw raw = w; add = ds2::WheelGrip(map, raw, w, PadMoves(moves, w, mode)); }
+    ds2::Add add; if (!theirs && live && g_padMoves.load()) { const VrRaw raw = w; add = ds2::WheelGrip(map, raw, w, PadMoves(moves, w, mode));
+        if (lefty) { if (mode == 3 && w.lx != raw.lx) w.lx = -w.lx; if (add.dodge) add.mx = -add.mx; } }  // the moves saw him in a mirror, the vehicle and the ground are not mirrored
+    // FP77: in menus and vehicles left stays left: tabs, D-pad, gas. The moves above still get the hand that did them.
+    if (lefty && (mode == 0 || mode >= 3)) { std::swap(w.lt, w.rt); std::swap(w.lg, w.rg); }
     g_strapHeld = live ? (add.belt[0] ? 1 : 0) | (add.belt[1] ? 2 : 0) : 0;
     map.items = add.items; g_magHeld = live && add.mag; g_magPull = live && add.out; g_cockHeld = live && add.cock; g_podHeld = live ? (add.pod[0] ? 1 : 0) | (add.pod[1] ? 2 : 0) : 0; for (int h = 0; h < 2; ++h) g_barHeld[h] = live && add.bar[h];
     g_padSteady = add.steady; g_padStill = add.still; g_padLook = add.look; g_padFunc = live ? (add.reload ? 1u : 0u) | (add.cargo ? 2u : 0u) | (add.boost ? 4u : 0u) | (add.hop ? 8u : 0u) | (add.noGrab ? 16u : 0u) : 0u; g_padClimb = add.climbs ? 1 | (add.raw ? 2 : 0) | (add.way > 0 ? 4 : add.way < 0 ? 8 : 0) | (add.grip[0] ? 16 : 0) | (add.grip[1] ? 32 : 0) : 0;
     VrPad p = theirs ? live ? PadDs2(map2, w, mode == 4 ? 0 : mode) : VrPad{} : ds2::Join(map.Step(w, NowUs() / 1e6, mode == 3 ? 1 : mode), add);
-    if (!theirs && live && g_padMoves.load()) { static ds2::Pointer point; ds2::Body b; ds2::World pw; PadBody(b, pw); const bool was = point.on; point.Step(map.Wheel(), b, NowUs() / 1e6, p); if (point.tick) { point.tick = false; g_padTick[1] = true; } static int says = 0; if (point.on && !was && says++ < 100) Log("MOVE the right hand picks from the wheel"); }
+    if (!theirs && live && g_padMoves.load()) { static ds2::Pointer point; ds2::Body b; ds2::World pw; PadBody(b, pw, false); const bool was = point.on; point.Step(map.Wheel(), b, NowUs() / 1e6, p); if (point.tick) { point.tick = false; g_padTick[1] = true; } static int says = 0; if (point.on && !was && says++ < 100) Log("MOVE the right hand picks from the wheel"); }
+    if (theirs && live && lefty && mode == 3 && p.lx != w.lx) p.lx = -p.lx;
     for (int h = 0; h < 2; ++h) if (map.asked[h]) { map.asked[h] = false; g_packAsked[h] = true; }
     for (int h = 0; h < 2; ++h) if (map.drew[h]) { static int says = 0; if (says++ < 200) Log("VRPAD %s hand behind the lower back: %s", h ? "right" : "left", map.drew[h] == 1 ? "last tool or weapon" : "wheel"); map.drew[h] = 0; }
     if (live && p.buttons != told) { told = p.buttons; if (lines++ < 1500) Log("VRPAD buttons %04x, triggers %.1f %.1f", p.buttons, p.lt, p.rt); }
@@ -226,7 +237,8 @@ bool XrPad(VrPad* out) {
     return ok;
 }
 std::atomic<int64_t> g_xrHandAhead{0};
-bool XrHand(int hand, XrEyePose* out, bool grip, bool ahead) {
+bool XrHand(int hand, XrEyePose* out, bool grip, bool ahead) { return XrHandReal(PadReal(hand), out, grip, ahead); }
+bool XrHandReal(int hand, XrEyePose* out, bool grip, bool ahead) {
     if (!g_padOk.load() || !g_handLive[hand].load() || !g_predicted.load()) return false;
     XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
     const XrSpaceLocationFlags need = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;

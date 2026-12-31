@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP75"
-#define MOD_VERSION_W L"1.2 FP75"
+#define MOD_VERSION "1.2 FP77"
+#define MOD_VERSION_W L"1.2 FP77"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -388,10 +388,11 @@ static Sig g_sigs[] = {
     {"fp_face_blend", "40 56 48 83 EC 50 83 B1 E0 01 00 00 01 48 8B F1 8B 81 40 02 00 00 C5 F8 29 74 24 40 C5 FA 10 72 48 85 C0 75 15 48 8B 89 38 02 00 00 C5 F8 28 CE", 0},  // exe+0x2442f00
     {"fp_hair_update", "40 55 53 56 48 8D AC 24 60 FE FF FF 48 81 EC A0 02 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 90 01 00 00 80 79 18 00 48 8B F2 48 8B D9 0F 84 26 02 00 00 48 81 C1 20 0D 00 00", 0},  // exe+0x23179e0
     {"fp_skin_setup", "48 89 54 24 10 48 89 4C 24 08 53 55 56 57 48 83 EC 48 49 63 F8 48 8B F2 48 8B 51 70 48 8B E9 44 8B C7 48 83 C1 68 45 33 C9 E8 ?? ?? ?? ?? 48 89 45 70 48 89 7C 24 28 85 FF 0F 84 ?? ?? ?? ?? 4C 89 A4 24 80 00 00 00 33 FF 4C 89 6C 24 40 BB 17 00 00 00 4C 89 74 24 38 4C 89 7C 24 30 48 89 7C 24 20 48 89 9C 24 88 00 00 00 66 0F 1F 44 00 00 45 33 E4 45 33 ED 66 66 0F 1F 84 00 00 00 00 00 48 8B 86 00 01 00 00 41 8B D4", 0},  // exe+0x2389b00
+    {"fp_hard_setup", "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 55 41 56 41 57 48 81 EC F0 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 E0 01 00 00 44 8B A1 88 00 00 00 4C 8B F1 44 89 64 24 4C 48 89 4C 24 40 41 BF 20 00 00 00 E8 ?? ?? ?? ?? 41 6B EC 70", 0},  // exe+0x1b11be0
 };
 enum { S_CSS, S_CSS_VP, S_CSS_SINGLE, S_GVU, S_PRESENT, S_LIMITER, S_GMU, S_SETRECTS, S_MVI, S_MAINRECT, S_VIEWMODES, S_WNDPROC, S_FINAL, S_VSPOLL, S_GRCALL, S_PPOPT,
        S_CULLMASK, S_SCRATCH, S_SCRATCHRESET, S_HALFRES, S_CLOUDPICK, S_LIGHTHIST, S_GEOMW, S_CLOUDJOB, S_CLOUDRENDER, S_RECTDRAW, S_PIX2VIEW,
-       S_CLOUDMARCH, S_CLOUDRESOLVE, S_CLOUDCOPY, S_CLOUDPIXRECT, S_CLOUDCS, S_CLOUDDISPATCH, S_LCGATE, S_OCCLUSION, S_VPSET, S_SCISSOR, S_BATCHCALL, S_FWDCOPY, S_SHAFTGATE, S_SHAFTRSB, S_INSCATTER, S_INSCATTERDISP, S_SHAFTORTHO, S_SHAFTP2W, S_SHAFTLIGHT, S_FULLRECT, S_CLOUDKEY, S_RTDESC, S_CLOUDREPROJ, S_TILEGATE1, S_TILEGATE2, S_TILEGATE3, S_VIEWCONST, S_FXBYTES, S_VIEWCB, S_INSCB, S_TILEVIS, S_FORCESUBJ, S_GAMESTATE2, S_SUBJCHECK, S_CAMEVENT, S_LCIDXPASS, S_CUBEIDXPASS, S_LCIDXBOX, S_CUBEIDXBOX, S_SETVPSC, S_VOLPASS, S_HALFDEPTHMESH, S_VOLCLEAR, S_INTROLOGO, S_ENTITYUPD, S_INTROTICK, S_STREAMBUDGET, S_SUNVIEWCALL, S_SPOTSHA, S_SPOTSHB, S_FWDVIEWS, S_FWDCOPYCALL, S_LIGHT1, S_SEQUPD, S_SEQLOCMOVER, S_GETPLAYER, S_PHYSCALL, S_REPUPD, S_REPBLEND, S_REPINTERP, S_ENTPRE, S_MRBLEND, S_MODELCUR, S_MENURENDER, S_SKINBLEND, S_SKINLAYOUT, S_POSEBLEND, S_LSVIEW, S_LSCTX, S_D3DFATAL, S_EFFCOUNT, S_EFFUPD, S_EFFUPD2, S_EFFMATCH, S_FWDSORT, S_ITEMADD, S_PARTSUB, S_SEENUPD, S_VISWALK, S_MAINONLYA, S_MAINONLYB, S_MAINONLYC, S_CHIRALW, S_CHIRALM, S_TAGAW, S_TAGAM, S_TAGBW1, S_TAGBW2, S_TAGBM, S_MKUPDATE, S_MKPROJ, S_MKRECT, S_MKELEM, S_MKHALF, S_HUDOVER, S_FPVIS, S_FPNOTIFY, S_FPPART, S_FPSETXF, S_FPWAKE, S_FPMESH, S_FPRIG, S_FPCOVER, S_FPCOVERANIM, S_FPFACE, S_FPHAIR, S_FPSKINSETUP, S_COUNT };
+       S_CLOUDMARCH, S_CLOUDRESOLVE, S_CLOUDCOPY, S_CLOUDPIXRECT, S_CLOUDCS, S_CLOUDDISPATCH, S_LCGATE, S_OCCLUSION, S_VPSET, S_SCISSOR, S_BATCHCALL, S_FWDCOPY, S_SHAFTGATE, S_SHAFTRSB, S_INSCATTER, S_INSCATTERDISP, S_SHAFTORTHO, S_SHAFTP2W, S_SHAFTLIGHT, S_FULLRECT, S_CLOUDKEY, S_RTDESC, S_CLOUDREPROJ, S_TILEGATE1, S_TILEGATE2, S_TILEGATE3, S_VIEWCONST, S_FXBYTES, S_VIEWCB, S_INSCB, S_TILEVIS, S_FORCESUBJ, S_GAMESTATE2, S_SUBJCHECK, S_CAMEVENT, S_LCIDXPASS, S_CUBEIDXPASS, S_LCIDXBOX, S_CUBEIDXBOX, S_SETVPSC, S_VOLPASS, S_HALFDEPTHMESH, S_VOLCLEAR, S_INTROLOGO, S_ENTITYUPD, S_INTROTICK, S_STREAMBUDGET, S_SUNVIEWCALL, S_SPOTSHA, S_SPOTSHB, S_FWDVIEWS, S_FWDCOPYCALL, S_LIGHT1, S_SEQUPD, S_SEQLOCMOVER, S_GETPLAYER, S_PHYSCALL, S_REPUPD, S_REPBLEND, S_REPINTERP, S_ENTPRE, S_MRBLEND, S_MODELCUR, S_MENURENDER, S_SKINBLEND, S_SKINLAYOUT, S_POSEBLEND, S_LSVIEW, S_LSCTX, S_D3DFATAL, S_EFFCOUNT, S_EFFUPD, S_EFFUPD2, S_EFFMATCH, S_FWDSORT, S_ITEMADD, S_PARTSUB, S_SEENUPD, S_VISWALK, S_MAINONLYA, S_MAINONLYB, S_MAINONLYC, S_CHIRALW, S_CHIRALM, S_TAGAW, S_TAGAM, S_TAGBW1, S_TAGBW2, S_TAGBM, S_MKUPDATE, S_MKPROJ, S_MKRECT, S_MKELEM, S_MKHALF, S_HUDOVER, S_FPVIS, S_FPNOTIFY, S_FPPART, S_FPSETXF, S_FPWAKE, S_FPMESH, S_FPRIG, S_FPCOVER, S_FPCOVERANIM, S_FPFACE, S_FPHAIR, S_FPSKINSETUP, S_FPHARDSETUP, S_COUNT };
 static uint8_t* Rip(uint8_t* ins, int dispOff, int insLen) { return ins + insLen + *reinterpret_cast<int32_t*>(ins + dispOff); }
 
 // Globals resolved from the signatures (HOOK_MAP sections 2, 6, 8 and 10).
@@ -1177,8 +1178,34 @@ static HRESULT STDMETHODCALLTYPE H_CreateGfxPso(ID3D12Device* d, const D3D12_GRA
     if ((g_dumpShaders || g_drawProbe) && SUCCEEDED(hr) && out && *out && desc) DumpPs(*out, desc->PS.pShaderBytecode, desc->PS.BytecodeLength);
     return hr;
 }
+// Left-handed Sam (fp.inc): in a mirror image the inside of every surface is out, so what is solid (or a shadow) is drawn from both sides.
+// Here, as every pipeline comes by; set up while the game starts, so the switch counts from the next start on.
+static volatile int g_psoBothSides = 0; static volatile LONG c_psoOpened = 0, c_psoWhy[8] = {};  // why: seen, not understood, no depth, one target without own depth, both sides already, no rasterizer part, driver said no
+static bool PsoOpenInner(D3D12_PIPELINE_STATE_STREAM_DESC* nd) {
+    PsoInfo i; PsoReadInner(nd, i); InterlockedIncrement(&c_psoWhy[0]);
+    if (i.unknownTypes) { InterlockedIncrement(&c_psoWhy[1]); return false; }
+    if (!i.dsv) { InterlockedIncrement(&c_psoWhy[2]); return false; }
+    if (!(i.depthWrite || i.numRt != 1)) { InterlockedIncrement(&c_psoWhy[3]); return false; }  // lights and other volumes: one target, no depth of their own
+    bool did = false, ras = false;
+    PsoWalk(nd, [&](uint32_t t, uint8_t* x) { if (t == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER) { ras = true; auto* r = reinterpret_cast<D3D12_RASTERIZER_DESC*>(x); if (r->CullMode != D3D12_CULL_MODE_NONE) { r->CullMode = D3D12_CULL_MODE_NONE; did = true; } } });
+    if (!did) InterlockedIncrement(&c_psoWhy[ras ? 4 : 5]);
+    if (did) PsoWalk(nd, [&](uint32_t t, uint8_t* x) { if (t == D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO) *reinterpret_cast<D3D12_CACHED_PIPELINE_STATE*>(x) = {nullptr, 0}; });
+    return did;
+}
+static bool PsoOpen(D3D12_PIPELINE_STATE_STREAM_DESC* nd) { __try { return PsoOpenInner(nd); } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
 static HRESULT STDMETHODCALLTYPE H_CreatePso(ID3D12Device* d, const void* desc, REFIID id, void** out) {
     if (!g_gameDev) g_gameDev = d;
+    if (g_psoBothSides && desc) {
+        const auto* s = static_cast<const D3D12_PIPELINE_STATE_STREAM_DESC*>(desc); const uint8_t* src = static_cast<const uint8_t*>(s->pPipelineStateSubobjectStream);
+        if (src && s->SizeInBytes && s->SizeInBytes < 0x4000) {
+            alignas(16) uint8_t b[0x4000]; memcpy(b, src, s->SizeInBytes); D3D12_PIPELINE_STATE_STREAM_DESC nd{s->SizeInBytes, b};
+            const bool did = PsoOpen(&nd), good = did && SUCCEEDED(o_createPso(d, &nd, id, out));
+            if (did && !good) InterlockedIncrement(&c_psoWhy[6]);
+            if (good) InterlockedIncrement(&c_psoOpened);
+            if (c_psoWhy[0] % 1500 == 0) Log("PSO left-handed: %ld seen, %ld opened | left alone: not understood %ld, no depth %ld, one target without own depth %ld, both sides already %ld, no rasterizer part %ld, driver said no %ld", c_psoWhy[0], c_psoOpened, c_psoWhy[1], c_psoWhy[2], c_psoWhy[3], c_psoWhy[4], c_psoWhy[5], c_psoWhy[6]);
+            if (good) { InterlockedIncrement(&c_psoStream); return S_OK; }
+        }
+    }
     HRESULT hr = o_createPso(d, desc, id, out);
     InterlockedIncrement(&c_psoStream);
     const D3D12_PIPELINE_STATE_STREAM_DESC* sd = static_cast<const D3D12_PIPELINE_STATE_STREAM_DESC*>(desc);
@@ -4995,6 +5022,10 @@ static uint64_t __fastcall H_FpHair(uint8_t* o, uint8_t* m) { const uint64_t r =
 typedef void(__fastcall* FnFpSkinSetup)(uint8_t* part, uint8_t* mesh, int groups);
 static FnFpSkinSetup o_fpSkinSetup = nullptr;
 static void __fastcall H_FpSkinSetup(uint8_t* part, uint8_t* mesh, int groups) { FpHoodInside(mesh, groups); o_fpSkinSetup(part, mesh, groups); }
+// The same for a mesh without bones, once for all who use it (jobs, any thread).
+typedef uint64_t(__fastcall* FnFpHardSetup)(uint8_t* mesh, void* b, void* c, void* d);
+static FnFpHardSetup o_fpHardSetup = nullptr;
+static uint64_t __fastcall H_FpHardSetup(uint8_t* mesh, void* b, void* c, void* d) { FpHardOpen(mesh); return o_fpHardSetup(mesh, b, c, d); }
 static void __fastcall H_MrBlend(uint8_t* mr, uint8_t* msg) {
     o_mrBlend(mr, msg);
     FpModel(mr);
@@ -5948,7 +5979,7 @@ static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static std::atomic<bool> g_menuOpen{false}, g_padSwallow{false}, g_keysSwallow{false}, g_menuKeys{false};
 static std::atomic<bool> g_menuDs{false};  // the menu was last driven by a DualSense: show its button names
 static int g_menuTab = 0, g_menuRow = 0;
-enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK };
+enum Item { I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
 struct Tab { const wchar_t* name; std::vector<Item> items; };
 // Build 52 (Steve, 2026-11-29): player options only, no tab longer than the six rows the panel shows (no scrolling).
 // The test rows (occlusion culling, light tile lists, both eyes from one point) are gone from the menu; their lab commands stay.
@@ -5959,7 +5990,7 @@ struct Tab { const wchar_t* name; std::vector<Item> items; };
 // [VR] ShowTestTab=1 adds two tabs for headset testing: FIXES (the always-on fixes, snapshot) and TEST (the test rows).
 static const Tab kTabs[] = {
     {L"GENERAL", {I_RECENTER, I_VIEW, I_FPDS2, I_FPMOVES, I_FPSNAP, I_WORLDSCALE, I_PITCH, I_RES, I_STEREO}},
-    {L"1ST PERSON", {I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
+    {L"1ST PERSON", {I_FPLEFT, I_FPSIZE, I_FPCHEST, I_FPSTRAP, I_FPODR, I_FPHIDE, I_FPGLASS, I_FPHOOD, I_FPBOB, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPSIGHT, I_FPLOOK, I_FPARMS, I_FPGRAB, I_FPRACK}},
     {L"GRAPHICS", {I_BTSHARP, I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
     {L"HUD", {I_HUDMODE, I_FPWRIST, I_FPWRISTCM, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
     {L"MENU", {I_MSIZE, I_MX, I_MY, I_MDIST, I_CLOSE}},
@@ -6175,6 +6206,10 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
     case I_FPBOB:
         wcscpy_s(name, L"Head motion"); wcscpy_s(value, g_fpBob == 0 ? L"Little" : g_fpBob == 1 ? L"Most" : L"All");
         swprintf_s(tip, L"First person: how closely the view stays with Sam's head. Little is calm but his body moves away from under you; Most only takes out the shaking.");
+        break;
+    case I_FPLEFT:
+        wcscpy_s(name, L"Left-handed"); wcscpy_s(value, !g_fpLeftWant ? L"Off" : g_fpLeftOn.load() ? L"On" : L"After a restart");
+        swprintf_s(tip, L"First person: Sam becomes his own mirror image, his gun is in your left hand. On foot the triggers and grips swap sides. Text on his suit and gear is backwards. Turning it on works from the next start of the game.");
         break;
     case I_FPGLASS:
         wcscpy_s(name, L"Glasses"); wcscpy_s(value, g_fpGlasses == 1 ? L"On" : g_fpGlasses ? L"Clear lenses" : L"Off");
@@ -6554,6 +6589,7 @@ static void MenuChange(int dir) {
     case I_FPBEAM: g_fpHandBeam = !g_fpHandBeam; FpSave(); break;
     case I_FPSTOCK: g_fpStock = !g_fpStock; FpSave(); break;
     case I_FPSIGHT: g_fpSightOn = (g_fpSightOn + 1) % 3; FpSave(); break;
+    case I_FPLEFT: g_fpLeftWant = !g_fpLeftWant; g_fpLeftOn = g_fpLeftWant && g_fpLeftSides ? 1 : 0; FpSave(); Log("SETTINGS left-handed %d (now %d)", g_fpLeftWant, g_fpLeftOn.load()); break;
     case I_FPGLASS: g_fpGlasses = (g_fpGlasses + (dir < 0 ? 2 : 1)) % 3; FpSave(); Log("SETTINGS glasses %d", g_fpGlasses); break;
     case I_FPLOOK: g_fpLookOn = !g_fpLookOn; FpSave(); break;
     case I_FPCOCK: g_fpCockOn = !g_fpCockOn; FpSave(); break;
@@ -7202,7 +7238,7 @@ static void PollMenu() {
     const bool front = GameInFront();
     auto key = [front](int vk) { return front && ((o_asyncKey ? o_asyncKey(vk) : GetAsyncKeyState(vk)) & 0x8000) != 0; };
     if (g_fpLearn.on) {  // FP69: the T pose
-        XrEyePose q[2]; const bool ok = g_poseValid && XrHand(0, &q[0], true) && XrHand(1, &q[1], true); static int shown = -1;
+        XrEyePose q[2]; const bool ok = g_poseValid && XrHandReal(0, &q[0], true) && XrHandReal(1, &q[1], true); static int shown = -1;
         if (!g_menuOpen) { g_fpLearn.on = false; Log("FPB body calibration: menu closed, nothing learnt"); }
         else {
             const V3 f = QRot(g_pose[0], {0, 0, -1}); const float eye[3] = {(g_pose[0].px + g_pose[1].px) * 0.5f, (g_pose[0].py + g_pose[1].py) * 0.5f, (g_pose[0].pz + g_pose[1].pz) * 0.5f};
@@ -8136,6 +8172,9 @@ static void Command(const std::string& line) {
     v = atof(arg);
     const std::string c = name;
     if (c == "btsharp") { g_btSharp = std::clamp(int(v), 0, 2); Log("LAB sharp BTs %d; so far BT draws %ld, without %ld, pictures %ld", int(g_btSharp), c_btMask, c_btMaskNo, c_btMaskUsed); return; }
+    if (c == "view") { g_set.view = int(v); Log("LAB view %d", int(v)); return; }
+    if (c == "mirror") { g_fpLeftOn = int(v); Log("LAB Sam mirrored: %d", int(v)); return; }
+    if (c == "headfresh") { g_fpFresh = int(v); Log("LAB head asked again: %d", int(v)); return; }
     if (c == "glassshow") { g_fpGlassForce = int(v); return; }
     if (c == "glassup") { g_fpGlassUp = int(v); Log("LAB lenses %d mm over the joint", int(v)); return; }
     if (c == "glassfwd") { g_fpGlassFwd = int(v); Log("LAB lenses %d mm ahead of the joint", int(v)); return; }
@@ -8990,7 +9029,8 @@ static DWORD WINAPI StartThread(void*) {
     Hook(S_FPCOVERANIM, H_FpCoverAnim, &o_fpCoverAnim);
     Hook(S_FPFACE, H_FpFace, &o_fpFace);
     Hook(S_FPHAIR, H_FpHair, &o_fpHair);
-    if (g_fpInside) Hook(S_FPSKINSETUP, H_FpSkinSetup, &o_fpSkinSetup);
+    if (g_fpInside || g_fpLeftSides) Hook(S_FPSKINSETUP, H_FpSkinSetup, &o_fpSkinSetup);
+    if (g_fpLeftSides) Hook(S_FPHARDSETUP, H_FpHardSetup, &o_fpHardSetup);
     if (g_set.view == 1) ApplyFirstPerson(true, "saved setting");
     g_cloudDetail = std::clamp(IniInt(L"VR", L"CloudDetail", 0), 0, 3);
     if (g_cloudFullRes && !IniInt(L"VR", L"CloudDetail", 0)) g_cloudDetail = 1;  // sky haze at twice the size with full clouds (build 49)

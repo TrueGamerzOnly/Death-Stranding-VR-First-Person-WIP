@@ -3,9 +3,18 @@
 // own record of what hangs where). In vehicles, menus and cutscenes, or with the VR controllers put down, the arms are the game's.
 #include "fp_arm.h"
 static std::atomic<int> g_fpGunKind{0};           // the weapon in the hand by the game's number, 0: none
-struct FpHandsWant { bool on[2]; float off[2][3], fingers[2][3], thumb[2][3], aimW, aim[9]; double t; double eye[3]; float look[3]; double palm[2][3]; float point[2][3]; bool over[2], back[2]; float bar[9]; bool barOk, aimed; };  // world; off: the wrist from Sam's place
+struct FpHandsWant { bool on[2]; float off[2][3], fingers[2][3], thumb[2][3], aimW, aim[9]; double t; double eye[3]; float look[3]; double palm[2][3]; float point[2][3]; float barF[3], barU[3], bar0[9]; bool over[2], back[2]; float bar[9]; bool barOk, aimed; };  // world; off: the wrist from Sam's place
 struct FpHandNow { double at[3]; float off[3], ax[9]; bool moved; float to[3], d[9]; double t; };  // the game's own hand: Sam's place, the wrist from it, its axes; where it went
 static FpHandsWant g_fpHandsWant{};               // both under g_fpHeadLock
+// The gun as it is seen: left-handed that is the mirror image of where it was put (g_fpRig is from before the mirror).
+static bool FpMirrorNow(FpMirror* m) { if (g_fpLeft != 1) return false; AcquireSRWLockShared(&g_fpHeadLock); *m = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock); return Now() - m->t < 0.25; }
+static void FpMirP(const FpMirror& m, double* p) { double s = 0; for (int k = 0; k < 3; ++k) s += (p[k] - m.at[k]) * m.n[k]; for (int k = 0; k < 3; ++k) p[k] -= 2 * s * m.n[k]; }
+// The wants for what is measured against Sam's own things (gun, magazine, pod): left-handed those are where the game has them, before the mirror, so the palms go there too.
+static FpHandsWant FpHandsSam() {
+    AcquireSRWLockShared(&g_fpHeadLock); FpHandsWant w = g_fpHandsWant; const FpMirror m = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock);
+    if (g_fpLeft == 1 && Now() - m.t < 0.25) for (auto& p : w.palm) { double s = 0; for (int k = 0; k < 3; ++k) s += (p[k] - m.at[k]) * m.n[k]; for (int k = 0; k < 3; ++k) p[k] -= 2 * s * m.n[k]; }
+    return w;
+}
 static FpHandNow g_fpHands[2]{};
 static FpArmSet g_fpArm[2];                       // 0 left, 1 right; under g_fpSkinLock
 static bool g_fpArmsOk = false;
@@ -16,6 +25,11 @@ static float g_fpArmW[2] = {};
 static std::atomic<bool> g_fpArmsGame{false};     // lab: Sam's arms as the game moves them, the hands still steer (his own reload)
 // FP61: the weapon in the right hand. rot: its axes in those of the joint it hangs on, always the same; drawn: where it is in the picture. Under g_fpHeadLock.
 static struct { float rot[9], rel[3]; int joint = -1; double t = 0; double p[3]; float a[9]; double at = 0; } g_fpRig;
+static auto FpRigSeen() {
+    AcquireSRWLockShared(&g_fpHeadLock); auto rig = g_fpRig; const FpMirror m = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock);
+    if (g_fpLeft == 1 && Now() - m.t < 0.25) { double s = 0; for (int k = 0; k < 3; ++k) s += (rig.p[k] - m.at[k]) * m.n[k]; for (int k = 0; k < 3; ++k) rig.p[k] -= 2 * s * m.n[k]; for (int r = 0; r < 3; ++r) FpMirV(m.n, rig.a + r * 3); }
+    return rig;
+}
 static std::atomic<int> g_fpRounds{-1}, g_fpMagNow{-1};  // in the weapon; the state of its magazine, as XrSetMag
 static std::atomic<bool> g_fpGunOut{false};       // it takes rounds
 static std::atomic<uint32_t> c_fpGunN{0}, c_fpGunOff{0}, c_fpGunMax{0}, c_fpGunAge{0};  // how far the drawn barrel is from the hand's direction (hundredths of a degree), how old that was (0.1 ms)
@@ -103,7 +117,11 @@ static void FpArms(uint8_t* bytes, size_t n, const double* at, const float* rot,
     kp.mats = nullptr;
     const double now = Now();
     const float dt = float(std::clamp(now - last, 0.0, 0.1)); last = now;
-    AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    AcquireSRWLockShared(&g_fpHeadLock); FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    if (g_fpLeft == 1) {  // he is mirrored after this: so to the place that comes out at the player's hand
+        for (int h = 0; h < 2; ++h) { FpMirV(rot, w.off[h]); FpMirV(rot, w.fingers[h]); FpMirV(rot, w.thumb[h]); }
+        if (w.barOk) { FpMirV(rot, w.barF); FpMirV(rot, w.barU); Axes(w.barF, w.barU, w.bar); MulT(w.bar0, w.bar, w.aim); }
+    }
     float back[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) back[r * 3 + c] = rot[c * 3 + r];
     bool any = false;
     struct { bool ok = false; float a0[9], p0[3], a1[9], p1[3]; } gun_;  // the weapon as the game has it and as it is drawn, from Sam's place
@@ -227,7 +245,13 @@ static void FpBodyJoints(const uint8_t* bytes, size_t n, const double* at, const
 }
 static FpHandNow FpHandGet(int h) { AcquireSRWLockShared(&g_fpHeadLock); const FpHandNow v = g_fpHands[h]; ReleaseSRWLockShared(&g_fpHeadLock); return v; }
 // A place that belongs to what the right hand holds (a laser's start) goes along with it.
+static void FpWithHandOwn(double* p);
 static void FpWithHand(double* p) {
+    FpWithHandOwn(p); if (g_fpLeft != 1) return;
+    AcquireSRWLockShared(&g_fpHeadLock); const FpMirror m = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock); if (Now() - m.t > 0.25) return;
+    float d[3]; for (int k = 0; k < 3; ++k) d[k] = float(p[k] - m.at[k]); FpMirV(m.n, d); for (int k = 0; k < 3; ++k) p[k] = m.at[k] + d[k];
+}
+static void FpWithHandOwn(double* p) {
     const FpHandNow v = FpHandGet(1);
     if (!v.moved || Now() - v.t > 0.25) return;
     float d[3], o[3]; for (int k = 0; k < 3; ++k) d[k] = float(p[k] - v.at[k] - v.off[k]);
@@ -535,7 +559,11 @@ static bool FpHandModel(uint8_t* mr, FpHang hang) {
     if (hang.gun && v.hand == 1) {
         AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpRig.rot, rot, 36); memcpy(g_fpRig.rel, rel, 12); g_fpRig.joint = hang.joint; g_fpRig.t = now; memcpy(g_fpRig.p, to.p, 24); memcpy(g_fpRig.a, to.a, 36); g_fpRig.at = now;
         const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockExclusive(&g_fpHeadLock);
-        if (w.barOk && w.aimW > 0.99f) { const uint32_t off = uint32_t(std::acos(std::clamp(Dot(to.a + 3, w.bar), -1.0f, 1.0f)) * 5729.58f); ++c_fpGunN; c_fpGunOff += off; if (off > c_fpGunMax) c_fpGunMax = off; c_fpGunAge += uint32_t(std::clamp(now - w.t, 0.0, 1.0) * 10000); }
+        float seen_[3]; memcpy(seen_, to.a + 3, 12); if (g_fpLeft == 1) { AcquireSRWLockShared(&g_fpHeadLock); const FpMirror m_ = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock); FpMirV(m_.n, seen_);
+            static double at_ = 0; static int n_ = 0; if (now - at_ > 1.5 && n_++ < 300) { at_ = now; const auto yaw = [](const float* v_) { return std::atan2(v_[1], v_[0]) * 57.2958f; }; const float* A = given.a; float cr[3] = {A[1] * A[5] - A[2] * A[4], A[2] * A[3] - A[0] * A[5], A[0] * A[4] - A[1] * A[3]};
+                float jx[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) jx[r * 3 + c] = v.back[c * 3 + r];
+                Log("FPB lefty gun: given %.0f (hand %.0f), put %.0f, seen %.0f, your hand %.0f, his side %.0f; joint own %.0f now %.0f, aim %.2f, model %p", yaw(A + 3), Dot(cr, A + 6) * 100, yaw(to.a + 3), yaw(seen_), yaw(w.bar), yaw(m_.n), yaw(jx), yaw(v.ax), w.aimW, mr); } }
+        if (w.barOk && w.aimW > 0.99f) { const uint32_t off = uint32_t(std::acos(std::clamp(Dot(seen_, w.bar), -1.0f, 1.0f)) * 5729.58f); ++c_fpGunN; c_fpGunOff += off; if (off > c_fpGunMax) c_fpGunMax = off; c_fpGunAge += uint32_t(std::clamp(now - w.t, 0.0, 1.0) * 10000); }
     }
     FpMagWhere(mr, to); FpHatPut(mr, to, true); FpRepPut(mr, moved, given, to); moved->mine = to; ++c_fpHeldMoves; FpMagModel(mr, to);
     AcquireSRWLockExclusive(&lock);
@@ -564,7 +592,7 @@ static bool FpPodModel(uint8_t* mr, const FpHang& hang) {
 }
 static void FpPodTick() {  // game thread, once a frame
     static float rel[2][3], w_ = 0; static int was = 0, says = 0; static double last = 0; const double now = Now(); const float dt = float(std::clamp(now - last, 0.0, 0.1)); last = now;
-    AcquireSRWLockShared(&g_fpHeadLock); const auto p = g_fpPod; const FpHandsWant h = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    AcquireSRWLockShared(&g_fpHeadLock); const auto p = g_fpPod; ReleaseSRWLockShared(&g_fpHeadLock); const FpHandsWant h = FpHandsSam();
     const bool out = g_fpAction.load() == 5 && now - p.podAt < 0.4 && now - p.babyAt < 0.4, hands = now - h.t < 0.25;
     if (!out) { was = 0; w_ = 0; XrSetPod(false, now - g_fpLouAsk.load() < 0.3, 0); if (p.off[0] || p.off[1] || p.off[2]) { AcquireSRWLockExclusive(&g_fpHeadLock); memset(g_fpPod.off, 0, 12); ReleaseSRWLockExclusive(&g_fpHeadLock); } return; }
     double c[3]; for (int k = 0; k < 3; ++k) c[k] = (p.pod[k] + p.baby[k]) * 0.5;  // its middle

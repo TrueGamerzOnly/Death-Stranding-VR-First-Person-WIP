@@ -253,6 +253,7 @@ bool XrInit(const wchar_t* dir, const wchar_t* /*ini*/) {
 }
 
 // ---- head pose, recenter ----
+static std::atomic<bool>& PadLefty();
 static bool HandNow(XrSpace space, XrPosef* out);  // below, after vrpad_xr.inc
 struct PoseRec {
     uint64_t serial;
@@ -416,7 +417,7 @@ static bool HeldMenuPanel(XrCompositionLayerQuad* q) {
         const float mid[3] = {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f}, near_ = 0.55f; XrEyePose g{};
         XrPosef& p = q->pose; p.position = {mid[0] + off.x * near_, mid[1] + off.y * near_ - 0.04f, mid[2] + off.z * near_}; q->size.width *= near_; q->size.height *= near_;
         if (XrHand(1, &g, true)) {
-            const XrQuaternionf h{g.qx, g.qy, g.qz, g.qw}; const XrVector3f o = QRot(h, {0.045f, 0.06f, 0.055f}); const float cuff[3] = {g.px + o.x, g.py + o.y, g.pz + o.z};
+            const XrQuaternionf h{g.qx, g.qy, g.qz, g.qw}; const XrVector3f o = QRot(h, {PadLefty().load() ? -0.045f : 0.045f, 0.06f, 0.055f}); const float cuff[3] = {g.px + o.x, g.py + o.y, g.pz + o.z};
             const float x = float(std::clamp((NowUs() / 1e6 - g_holdLookAt.load()) / 0.35, 0.0, 1.0)), e = 1 - (1 - x) * (1 - x) * (1 - x);
             p.position = {cuff[0] + (p.position.x - cuff[0]) * e, cuff[1] + (p.position.y - cuff[1]) * e, cuff[2] + (p.position.z - cuff[2]) * e};
             q->size.width *= std::max(e, 0.04f); q->size.height *= std::max(e, 0.04f);
@@ -467,6 +468,14 @@ bool XrLocate(XrEyePose out[2], uint64_t* serial) {
     return true;
 }
 
+bool XrPeek(XrEyePose out[2]) {
+    if (g_holdOn.load() && !g_holdLook.load()) return false;
+    XrView v[2];
+    if (!LocateIn(CurSpace(), g_predicted.load(), v)) return false;
+    ApplyFake(v);
+    for (int e = 0; e < 2; ++e) out[e] = {v[e].pose.orientation.x, v[e].pose.orientation.y, v[e].pose.orientation.z, v[e].pose.orientation.w, v[e].pose.position.x, v[e].pose.position.y, v[e].pose.position.z, 0, 0, 0, 0};
+    return true;
+}
 static std::atomic<bool> g_menuPlaced{false};
 static std::atomic<bool> g_runtimeRecentered{false};
 bool XrTakeRuntimeRecenter() { return g_runtimeRecentered.exchange(false); }
@@ -495,6 +504,7 @@ void XrRecenter(const char* why) {
 
 static bool HeadIn(XrSpace space, XrTime t, XrVector3f* pos, XrQuaternionf* q);  // below
 #include "vrpad_xr.inc"
+static std::atomic<bool>& PadLefty() { return g_padLefty; }
 #include "wrist.h"
 static bool HandNow(XrSpace space, XrPosef* out) {
     XrEyePose h;
@@ -1429,7 +1439,7 @@ static bool WristQuad(XrCompositionLayerQuad* q) {
     const float eye[3] = {(a.position.x + b.position.x) * 0.5f, (a.position.y + b.position.y) * 0.5f, (a.position.z + b.position.z) * 0.5f};
     const float eq[4] = {a.orientation.x, a.orientation.y, a.orientation.z, a.orientation.w}, hq[4] = {p.hand.orientation.x, p.hand.orientation.y, p.hand.orientation.z, p.hand.orientation.w};
     const float hp[3] = {p.hand.position.x, p.hand.position.y, p.hand.position.z};
-    const wrist::Place o = wrist::Put(hp, hq, eye, eq, g_wristSize.load(), g_wristBack.load(), g_wristOff.load(), g_padDs2.load());
+    const wrist::Place o = wrist::Put(hp, hq, eye, eq, g_wristSize.load(), g_wristBack.load(), g_wristOff.load(), g_padDs2.load() != PadLefty().load());
     const bool was = g_wristPick.shown, now = g_wristPick.Shown(o.facing);
     static int says = 0;
     if (now != was && says++ < 40) Log("WRIST picture %s (facing %.2f), %.2f m from the eyes", now ? "shown" : "turned away", o.facing, std::sqrt((o.p[0] - eye[0]) * (o.p[0] - eye[0]) + (o.p[1] - eye[1]) * (o.p[1] - eye[1]) + (o.p[2] - eye[2]) * (o.p[2] - eye[2])));

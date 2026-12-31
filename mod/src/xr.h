@@ -54,6 +54,7 @@ int64_t XrPeriodNs();    // display period the runtime reports, 0 before the fir
 
 // Game thread, once per tick before the views are built: the newest head pose for this tick, and its serial.
 bool XrLocate(XrEyePose out[2], uint64_t* serial);
+bool XrPeek(XrEyePose out[2]);  // the same without a new serial: where the head is now, any thread
 
 // Present thread: copy this frame's two eye halves of `scene` (rectangle sceneRect = left, top, right, bottom of both eyes
 // together; the eyes are its left and right halves) and the whole of `ui` into a free slot, tagged with the pose serial.
@@ -133,6 +134,8 @@ bool XrTick(int hand);  // true once: a short buzz in that hand
 bool XrPackAsked(int hand);  // true once: it was let go there
 void XrSetBuzz(float left, float right);  // how strongly each VR controller vibrates, 0..1, until the next call
 extern std::atomic<int64_t> g_xrHandAhead;  // ns: how much later than the frame being made the hands are drawn
+bool XrHandReal(int hand, XrEyePose* out, bool grip = false, bool ahead = false);  // the player's own left and right, also when he is left-handed
+void XrSetLefty(bool on);
 bool XrHand(int hand, XrEyePose* out, bool grip = false, bool ahead = false);  // grip: where the hand is and how it holds, not where it points
 
 // HUD panel: mode 0 Fixed (in the room), 1 Follows head, 2 Hidden. Width in metres; x, y offsets and distance in metres.

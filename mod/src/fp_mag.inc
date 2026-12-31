@@ -156,7 +156,7 @@ static void FpBulletAim(uint8_t* d, uint32_t from) {
     if (!g_fpShotOn || !g_fpOn || !XrByHand() || (!g_fpGunOut.load() && from != 0x2978760)) return;  // the sticky gun counts no rounds
     float s[3], v[3], n[3]; double gun[3], at[3]; float ga[9]; const double now = Now();
     if (!FpRead(s, d + 0x60, 12) || !FpRead(v, d + 0x70, 12)) return;
-    AcquireSRWLockShared(&g_fpHeadLock); const auto rig = g_fpRig; ReleaseSRWLockShared(&g_fpHeadLock);
+    const auto rig = FpRigSeen();
     if (now - rig.at > 0.25 || !FpGunNow(gun, ga)) return;
     double q = 0; for (int k = 0; k < 3; ++k) { at[k] = s[k]; q += (s[k] - gun[k]) * (s[k] - gun[k]); }
     uint8_t *who = nullptr, *sam = RpGetSam(); FpRead(&who, d + 0x20, 8);
@@ -171,7 +171,7 @@ static void FpBulletAim(uint8_t* d, uint32_t from) {
     if (fparm::Dot(v, b) < 0.5f * speed) { if (says++ < 200) Log("FPB shot: turned the wrong way (%.2f), left as it was", fparm::Dot(v, b) / speed); return; }
     FpWithHand(at); double m = 0; for (int k = 0; k < 3; ++k) { m += (at[k] - s[k]) * (at[k] - s[k]); s[k] = float(at[k]); }
     memcpy(d + 0x60, s, 12); memcpy(d + 0x70, v, 12);
-    if (says++ < 200) Log("FPB shot: %.1f degrees onto the barrel, moved %.0f cm, %.0f m/s, spread %.1f, the game's gun pointed %.1f beside it (from %x)", std::acos(c) * 57.2958f, std::sqrt(m) * 100, speed, std::acos(std::clamp(fparm::Dot(v, b) / speed, -1.0f, 1.0f)) * 57.2958f, std::acos(std::clamp(fparm::Dot(ga + 3, n), -1.0f, 1.0f)) * 57.2958f, from);
+    if (says++ < 200) Log("FPB shot: %.1f degrees onto the barrel, moved %.0f cm, %.0f m/s, spread %.1f, the game's gun pointed %.1f beside it (from %x), %.1f from where your hand points", std::acos(c) * 57.2958f, std::sqrt(m) * 100, speed, std::acos(std::clamp(fparm::Dot(v, b) / speed, -1.0f, 1.0f)) * 57.2958f, std::acos(std::clamp(fparm::Dot(ga + 3, n), -1.0f, 1.0f)) * 57.2958f, from, [&] { AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock); return w.barOk ? std::acos(std::clamp(fparm::Dot(v, w.bar) / speed, -1.0f, 1.0f)) * 57.2958f : -1.0f; }());
 }
 static void __fastcall H_FpBullet(uint8_t* sys, uint8_t* d) { if (d) FpBulletAim(d, uint32_t(static_cast<uint8_t*>(_ReturnAddress()) - g_base)); o_fpBullet(sys, d); }
 // Grenades, rockets, what the sticky gun shoots: things of their own that fly. The weapon's fire function (exe+0x2917260) fills in one description for all and gives it to
@@ -313,7 +313,7 @@ static void FpMagModel(uint8_t* mr, const FpPlace& at) {
 }
 // The left palm from the middle of the magazine in the gun: how far out along the well; near_: it could take it.
 static bool FpMagReach(const FpMagAt& w, float* out, bool* near_) {
-    AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant h = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock); *near_ = false;
+    const FpHandsWant h = FpHandsSam(); *near_ = false;
     if (!h.on[0] || Now() - h.t > 0.25 || Now() - w.t > 0.3) return false;
     float m[3], d[3], q = 0; fparm::Turn(w.mid, w.a, m); *out = 0; float ahead = 0;
     for (int k = 0; k < 3; ++k) { d[k] = float(h.palm[0][k] - w.p[k]) - m[k]; *out -= d[k] * (w.drum ? w.gun[6 + k] : w.s * w.a[3 + k] + w.c * w.a[6 + k]); ahead += d[k] * w.gun[3 + k]; q += d[k] * d[k]; }
@@ -388,6 +388,7 @@ static void FpSightModel(uint8_t* mr, const FpPlace& at) {
     for (int q = 0; q < 3; ++q) { g.u[q] = float(right[q] - g.c[q]); g.v[q] = float(top[q] - g.c[q]); g.ahead[q] = at.a[3 + q]; }
     AcquireSRWLockShared(&g_fpHeadLock); const auto rig = g_fpRig; ReleaseSRWLockShared(&g_fpHeadLock);
     const double* const from = now - rig.at < 0.1 ? rig.p : at.p; for (int q = 0; q < 3; ++q) g.to[q] = from[q] + (now - rig.at < 0.1 ? rig.a[3 + q] : at.a[3 + q]) * 15.0;  // where the game's own dot is too
+    if (FpMirror mi; FpMirrorNow(&mi)) { FpMirP(mi, g.c); FpMirP(mi, g.to); FpMirV(mi.n, g.u); FpMirV(mi.n, g.v); FpMirV(mi.n, g.ahead); for (float& q : g.u) q = -q; }  // the window where it is seen, its picture not backwards
     g.red = g_fpSightOn == 2; g.at = GetTickCount64(); g_fpLineAt = g.at; AcquireSRWLockExclusive(&g_fpLineLock); g_fpSightRec = g; ReleaseSRWLockExclusive(&g_fpLineLock);
 }
 static void FpCockModel(uint8_t* mr, const FpPlace& at) {
@@ -417,7 +418,7 @@ static void FpCockTick(uint8_t* rec) {
     if (!g_fpCockOn) g_fpCockNeed = false;
     static double lastAt = 0; if (rec || now - lastAt > 0.2) gone = now; lastAt = now;
     if ((rec && rec != was) || now - gone > 0.6) { was = rec; g_fpCockNeed = false; g_fpCockSlide = 0; held = false; }
-    AcquireSRWLockShared(&g_fpHeadLock); const auto c = g_fpCockAt; const FpHandsWant h = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
+    AcquireSRWLockShared(&g_fpHeadLock); const auto c = g_fpCockAt; ReleaseSRWLockShared(&g_fpHeadLock); const FpHandsWant h = FpHandsSam();
     if (!rec || now - c.t > 0.3 || !h.on[0] || now - h.t > 0.25) { XrSetCock(false); return; }
     float q = 0, out = 0; for (int k = 0; k < 3; ++k) { const float d = float(h.palm[0][k] - c.p[k]); q += d * d; out -= d * c.ahead[k]; } q = std::sqrt(q);
     if (g_fpMagTune[14] > 0) { g_fpCockSlide = g_fpMagTune[14]; let = 0; back = now; return; }  // lab: the handle held there
@@ -477,7 +478,7 @@ static void FpMagTick(uint8_t* sam, uint8_t* hold, uint8_t* rec) {
     if (!good && state != In) return;  // the weapon was not drawn for a moment
     uint8_t* gm = nullptr; g_fpMagGun = good && FpRead(&gm, rec + 0x308, 8) && gm ? gm - 0x20 : nullptr;
     AcquireSRWLockShared(&g_fpHeadLock); const bool seen = now - g_fpMagWell.t < 0.3; ReleaseSRWLockShared(&g_fpHeadLock);
-    if (good) { uint8_t* le = nullptr; FpRead(&le, l + 0x18 + 8, 8); g_fpMagLoose = le; }
+    if (good) { uint8_t* le = nullptr; FpRead(&le, l + 0x18 + 8, 8); g_fpMagLoose = le; FpMagOpen(le); }
     const bool can = good && (state != In || seen);  // where it goes is not known: the game's own reload, never a gun that cannot be loaded
     const int tells = can ? (state == Pull ? int(Out) : state) : box; g_fpMagNow = tells; g_fpMagHold = hold;
     const bool shut = XrMagHeld();
@@ -555,7 +556,7 @@ static void FpStrandModel(uint8_t* mr, const FpPlace& at) {
         AcquireSRWLockExclusive(&g_fpDrumLock); have = next; next = (next + 1) & 31; known[have].skel = skel; known[have].mark = mark; known[have].line = line; known[have].tail = tail; ReleaseSRWLockExclusive(&g_fpDrumLock);
     }
     if (known[have].line.empty()) return;
-    AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock); const double now = Now(); static double last = 0; const float dt = float(std::clamp(now - last, 0.0, 0.1)); last = now;
+    const FpHandsWant w = FpHandsSam(); const double now = Now(); static double last = 0; const float dt = float(std::clamp(now - last, 0.0, 0.1)); last = now;
     const bool holds = g_fpOn && g_fpArms && now - w.t < 0.25 && w.on[0] && w.on[1] && XrSteady() && (g_fpGunKind.load() & 255) == 0x29;
     AcquireSRWLockExclusive(&g_fpDrumLock); auto& s = g_fpStrand; if (s.mr != mr) { s.mr = mr; s.w = 0; g_fpStrandKept[0].mats = g_fpStrandKept[1].mats = nullptr; } s.line = known[have].line; s.tail = known[have].tail;
     s.w = std::clamp(s.w + (holds ? dt : -dt) * 8.0f, 0.0f, 1.0f);
