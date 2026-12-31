@@ -180,9 +180,6 @@ The MENU tab moves and resizes the menu itself. Recenter and the third person se
 
 ## Known problems
 
-- Trucks can show grey patches in the left eye.
-- The repair spray's mist is drawn a little to the right of where the can points. The repair goes where you aim.
-- Glasses can flicker or vanish for a moment while you throw a grenade.
 - Cutscenes and some close-ups use the game's own camera.
 
 ## Something not working?

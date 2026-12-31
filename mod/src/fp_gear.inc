@@ -99,7 +99,30 @@ static void FpGearTick(uint8_t* sam) {  // game thread, once per frame
     const bool can = g_fpGearOn && g_fpOn && !g_fpDs2; const int left = [&] { for (int i = 0; i < 3; ++i) { const int k = g_fpGearBag >> (i * 8) & 255; if (k && has(k) == 1) return k; } return 0; }();
     XrSetGear((g_fpWearOk && worn(0) ? 1 : 0) | (g_fpWearOk && worn(1) ? 2 : 0) | (g_fpHoodNow.load() & 1 ? 4 : 0) | (can && g_fpHoodOk ? 8 : 0) | (g_fpWearOk && left ? 16 : 0));
 }
+// FP88: the repair spray's mist (particle systems vfx/particles/item/fx_itmspr..., one made for each spraying) hung where the game's own Sam holds the
+// can. exe+0x1e0b020(particle system, place) puts any of them somewhere; resource +0x278, the name of its model there +0x28.
+static void(__fastcall* o_fpFxPut)(uint8_t*, const FpPlace*) = nullptr;
+static std::atomic<uint32_t> c_fpMist{0}; static std::atomic<int> g_fpMistOn{1};
+static bool FpIsMist(uint8_t* fx) {
+    uint8_t* res = nullptr, *name = nullptr; char t[96] = {};
+    if (!FpRead(&res, fx + 0x278, 8) || !res || !FpRead(&name, res + 0x28, 8) || !name || !FpRead(t, name, 32)) return false;
+    return !memcmp(t, "vfx/particles/item/fx_itmspr", 28);
+}
+static void __fastcall H_FpFxPut(uint8_t* fx, const FpPlace* to) {
+    if (!g_fpMistOn || !g_fpOn || !g_fpArms || (g_fpGunKind.load() & 255) != 0x0c || !fx || !to || !FpIsMist(fx) || !FpByHand(to->p)) { o_fpFxPut(fx, to); return; }
+    const FpHandNow v = FpHandGet(1); FpPlace p = *to; FpWithHand(p.p);
+    for (int r = 0; r < 3; ++r) { fparm::Turn(to->a + r * 3, v.d, p.a + r * 3); }
+    if (g_fpLeft == 1) { AcquireSRWLockShared(&g_fpHeadLock); const FpMirror m = g_fpMirror; ReleaseSRWLockShared(&g_fpHeadLock); for (int r = 0; r < 3; ++r) FpMirV(m.n, p.a + r * 3); for (int k = 0; k < 3; ++k) p.a[k] = -p.a[k]; }
+    double q = 0; for (int k = 0; k < 3; ++k) q += (p.p[k] - to->p[k]) * (p.p[k] - to->p[k]);
+    if (!(q < 9.0)) { o_fpFxPut(fx, to); return; }
+    ++c_fpMist; static std::atomic<double> said{0}; static std::atomic<int> says{0}; const double now = Now();
+    if (now - said > 1.0 && says < 100) { said = now; ++says; Log("FPB mist of the spray: %.0f cm from the game's hand to yours, put %u times", std::sqrt(q) * 100, c_fpMist.load()); }
+    o_fpFxPut(fx, &p);
+}
 static void FpGearInstall() {
+    {   static const uint8_t put[6] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x70}; MH_STATUS z = MH_ERROR_NOT_EXECUTABLE; uint8_t* const f = g_base + 0x1e0b020; static const uint8_t end[4] = {0xff, 0x50, 0x78, 0x48};
+        if (!memcmp(f, put, sizeof put) && !memcmp(f + 0x82, end, sizeof end)) { z = MH_CreateHook(f, reinterpret_cast<void*>(&H_FpFxPut), reinterpret_cast<void**>(&o_fpFxPut)); if (z == MH_OK) z = MH_EnableHook(f); }
+        Log("FPB mist of the spray in your hand: hook %s", MH_StatusToString(z)); }
     static const uint8_t hood[20] = {0x40, 0x56, 0x41, 0x54, 0x41, 0x55, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0xc5, 0xf8, 0x29, 0x7c, 0x24, 0x70, 0x48},
         on[13] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0x1d}, off[18] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8d, 0x99};
     MH_STATUS q = MH_ERROR_NOT_EXECUTABLE;

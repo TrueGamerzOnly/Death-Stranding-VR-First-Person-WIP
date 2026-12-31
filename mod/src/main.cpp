@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP87"
-#define MOD_VERSION_W L"1.2 FP87"
+#define MOD_VERSION "1.2 FP88"
+#define MOD_VERSION_W L"1.2 FP88"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -3387,17 +3387,19 @@ using FnSetVpSc = void(__fastcall*)(uint8_t*, const int*);
 static FnSetVpSc g_setVpSc;
 static std::atomic<uint32_t> c_idxBoxes{0}, c_idxSet{0}, c_idxSkip{0};
 static volatile LONG c_idxLogged = 0;
+static std::atomic<int> g_idxWhich{15};  // lab: 1 lights, 2 reflection boxes, 4 left eye, 8 right eye
 static void IdxViewport(uint8_t* ctx, int which) {
     ++c_idxBoxes;
     const int mode = g_idxVp;
     uint8_t* view = t_idxView;
-    if (!mode || !ctx || !view || g_rectsFor != 2) return;
+    if (!mode || !ctx || !view || g_rectsFor != 2 || !(g_idxWhich & (which ? 2 : 1))) return;
     __try {
         const int* vr = reinterpret_cast<const int*>(view + 0x1f0);
         const int* set = *reinterpret_cast<int* const*>(ctx + 0x140);
         const int* vp = reinterpret_cast<const int*>(ctx + 0x500);
         const int W = g_sceneW;
         if (!set || W <= 0) { ++c_idxSkip; return; }
+        if (!(g_idxWhich & (vr[0] ? 8 : 4))) return;
         const int tw = set[0], th = set[1];
         // Only the 1/64 size index target, and only when the view covers part of the width.
         if (tw != (W + 63) / 64 || th <= 0 || vr[0] < 0 || vr[2] <= vr[0] || vr[2] > W || (vr[0] == 0 && vr[2] == W)) { ++c_idxSkip; return; }
@@ -3410,21 +3412,53 @@ static void IdxViewport(uint8_t* ctx, int which) {
         if (mode == 1 && g_setVpSc && rect[2] > rect[0]) { g_setVpSc(ctx, rect); ++c_idxSet; }
     } __except (EXCEPTION_EXECUTE_HANDLER) { ++c_idxSkip; }
 }
+static thread_local int t_lcBox = 0;  // the lighting volume being drawn, by its order in the pass
+static thread_local int t_idxKind = 0;  // 0 lights, 1 reflection boxes
 static uint8_t* IdxViewOf(uint8_t** job) {
     __try { return job ? job[0] : nullptr; } __except (EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
 }
 static void* __fastcall H_LcIdxPass(uint8_t* a, uint8_t* ctx, uint8_t** job, void* d) {
     uint8_t* prev = t_idxView; t_idxView = IdxViewOf(job);
-    void* r = o_lcIdxPass(a, ctx, job, d);
+    t_lcBox = 0; t_idxKind = 0; void* r = o_lcIdxPass(a, ctx, job, d);
     t_idxView = prev; return r;
 }
+static std::atomic<int> g_cubeTell{0};
 static void* __fastcall H_CubeIdxPass(uint8_t* a, uint8_t* ctx, uint8_t** job, void* d) {
     uint8_t* prev = t_idxView; t_idxView = IdxViewOf(job);
-    void* r = o_cubeIdxPass(a, ctx, job, d);
+    t_idxKind = 1; void* r = o_cubeIdxPass(a, ctx, job, d);
     t_idxView = prev; return r;
 }
-static void* __fastcall H_LcBox(uint8_t* ctx, void* box, void* xf, void* d) { IdxViewport(ctx, 0); return o_lcBox(ctx, box, xf, d); }
-static void* __fastcall H_CubeBox(uint8_t* ctx, void* box, void* xf, void* d) { IdxViewport(ctx, 1); return o_cubeBox(ctx, box, xf, d); }
+static void CubeTell(void* box, void* xf, int which);
+static std::atomic<uint32_t> g_boxWhole{0}, g_boxSkip{0};  // lab, left eye: volumes (by their order) over the whole target, or not drawn
+static void* __fastcall H_LcBox(uint8_t* ctx, void* box, void* xf, void* d) {
+    const uint32_t bit = 1u << (t_lcBox++ & 31); CubeTell(box, xf, 0);
+    const bool left = t_idxView && *reinterpret_cast<int*>(t_idxView + 0x1f0) == 0;
+    if (left && (g_boxSkip & bit)) return nullptr;
+    if (!(left && (g_boxWhole & bit))) IdxViewport(ctx, 0);
+    return o_lcBox(ctx, box, xf, d);
+}
+static void CubeTell(void* box, void* xf, int which) {
+    if (g_cubeTell <= 0 || !t_idxView) return;
+    --g_cubeTell;
+    __try {
+        const float* b = static_cast<float*>(box); const double* p = static_cast<double*>(xf); const float* x = reinterpret_cast<const float*>(p + 3); const double* e = reinterpret_cast<const double*>(t_idxView + 0x430);
+        float l[3], n[3]; for (int r = 0; r < 3; ++r) { l[r] = n[r] = 0; for (int k = 0; k < 3; ++k) { l[r] += float(e[k] - p[k]) * x[r * 3 + k]; n[r] += x[r * 3 + k] * x[r * 3 + k]; } l[r] /= n[r]; n[r] = std::sqrt(n[r]); }
+        Log("%s %d view x %d box %.2f %.2f %.2f .. %.2f %.2f %.2f at %.2f %.2f %.2f | eye in it %.3f %.3f %.3f | sizes %.2f %.2f %.2f", which ? "CUBE" : "LIGHT", which ? 0 : t_lcBox - 1, *reinterpret_cast<int*>(t_idxView + 0x1f0), b[0], b[1], b[2], b[4], b[5], b[6], p[0], p[1], p[2], l[0], l[1], l[2], n[0], n[1], n[2]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void* __fastcall H_CubeBox(uint8_t* ctx, void* box, void* xf, void* d) { CubeTell(box, xf, 1); IdxViewport(ctx, 1); return o_cubeBox(ctx, box, xf, d); }
+// FP88: each index pass first clears its target (exe+0x199e770: the context, the clear; it clears the viewport at +0x500), and that is still the whole
+// width there: the right eye's pass wiped the left eye's tiles. What reads them later for the left eye (reflections on the roof and dashboard of a truck)
+// found no volumes and lit them as if outside: grey patches in the left eye only. The right eye now clears its own tiles.
+using FnIdxClear = void(__fastcall*)(uint8_t*, void*); static FnIdxClear o_idxClear;
+static std::atomic<int> g_idxClear{1}; static std::atomic<uint32_t> c_idxClears{0};
+static void __fastcall H_IdxClear(uint8_t* ctx, void* what) {
+    if (g_idxClear && t_idxView && g_idxVp == 1) {
+        int x = 0; __try { x = *reinterpret_cast<const int*>(t_idxView + 0x1f0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        if (x > 0) { IdxViewport(ctx, t_idxKind); if (++c_idxClears == 1) Log("FIX tile lists: the right eye clears its own tiles only"); }
+    }
+    o_idxClear(ctx, what);
+}
 static void InstallIdxVp() {
     uint8_t* ca = g_sigs[S_LCIDXBOX].at; uint8_t* cc = g_sigs[S_CUBEIDXBOX].at;
     if (!g_sigs[S_SETVPSC].at || !ca || !cc || ca[0] != 0xE8 || cc[0] != 0xE8) { Log("FIX tile index per eye: signatures missing, not installed"); return; }
@@ -3444,6 +3478,9 @@ static void InstallIdxVp() {
         if (st == MH_OK) st = MH_EnableHook(at);
         Log("hook %s: %s", g_sigs[x.s].name, MH_StatusToString(st));
     }
+    static const uint8_t clr[10] = {0x4c, 0x8b, 0xdc, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00}; uint8_t* const fx = g_base + 0x199e770; MH_STATUS z = MH_ERROR_NOT_EXECUTABLE;
+    if (!memcmp(fx, clr, sizeof clr)) { z = MH_CreateHook(fx, reinterpret_cast<void*>(&H_IdxClear), reinterpret_cast<void**>(&o_idxClear)); if (z == MH_OK) z = MH_EnableHook(fx); }
+    Log("hook tile list clear: %s", MH_StatusToString(z));
 }
 // Volume light per eye (build 110; Steve's item 4, waterfall mist thicker in the right eye). VolumeLightAmountPass (exe+0x1cfa7b0)
 // loops over the views; for each it binds and clears the whole amount buffer (exe+0x1d29cc0: bind, clear colour mask 0xf, no
@@ -8198,6 +8235,14 @@ static void Command(const std::string& line) {
     if (c == "headfresh") { g_fpFresh = int(v); Log("LAB head asked again: %d", int(v)); return; }
     if (c == "bodydump") { g_fpBodyDump = true; return; }
     if (c == "bodyoff") { const int k = int(v); g_fpBodyOff = k < 0 || k > 63 ? 0 : g_fpBodyOff.load() ^ (1ull << k); Log("LAB Sam's parts off as well: %llx", (unsigned long long)g_fpBodyOff.load()); return; }
+    if (c == "idxclear") { g_idxClear = int(v); Log("LAB right eye clears its own tiles %d", int(v)); return; }
+    if (c == "idxwhich") { g_idxWhich = int(v); Log("LAB tile index per eye for %d", int(v)); return; }
+    if (c == "boxwhole") { g_boxWhole = uint32_t(v); Log("LAB volumes whole %u", uint32_t(v)); return; }
+    if (c == "boxskip") { g_boxSkip = uint32_t(v); Log("LAB volumes skipped %u", uint32_t(v)); return; }
+    if (c == "cubetell") { g_cubeTell = int(v); return; }
+    if (c == "mist") { g_fpMistOn = int(v); Log("LAB mist with the hand %d", int(v)); return; }
+    if (c == "glassahead") { g_fpAhead = int(v); Log("LAB glasses ahead %d", int(v)); return; }
+    if (c == "glasstrace") { g_fpGlassTrace = int(v); return; }
     if (c == "glassshow") { g_fpGlassForce = int(v); return; }
     if (c == "glassup") { g_fpGlassUp = int(v); Log("LAB lenses %d mm over the joint", int(v)); return; }
     if (c == "glassfwd") { g_fpGlassFwd = int(v); Log("LAB lenses %d mm ahead of the joint", int(v)); return; }

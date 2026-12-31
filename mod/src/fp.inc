@@ -360,7 +360,7 @@ static FpHeadNow FpHeadGet() { AcquireSRWLockShared(&g_fpHeadLock); const FpHead
 // over (the cover models copy the bones they hang on from these matrices, exe+0x22c5140), and FpModel moves the hats, which the game
 // places by itself from its own copy of the pose (exe+0x23a6780). What the view follows stays Sam's own, unturned head.
 // The head bone's rows are left, up, forward (recorded skeleton, all four poses).
-struct FpHeadWant { float off[3], f[3], u[3]; double t; float eye[3]; float ax[9], neck[3], base[3], rest[3], fwd, hood, up, step; bool pose; };          // the head joint from Sam's place, forward and up; world
+struct FpHeadWant { float off[3], f[3], u[3]; double t; float eye[3]; float ax[9], neck[3], base[3], rest[3], fwd, hood, up, step; bool pose; double joint[3]; float dt; int bob; bool follows; };          // the head joint from Sam's place, forward and up; world
 struct FpHeadMove { float d[9], from[3], to[3]; float deg; double t; float eye[3], f[3], u[3]; };  // world: directions v -> v * d, the joint from -> to (off Sam's place)
 static FpHeadWant g_fpWant{};    // both under g_fpHeadLock
 static FpHeadMove g_fpMove{};
@@ -371,11 +371,24 @@ static bool FpFollows() { return g_fpOn && g_fpHat && g_fpHide == 2; }
 static bool FpMoveGet(FpHeadMove& m) { AcquireSRWLockShared(&g_fpHeadLock); m = g_fpMove; ReleaseSRWLockShared(&g_fpHeadLock); return FpFollows() && Now() - m.t < 0.25; }
 // The game places Sam and what he wears before the frame's view is worked out, so that wish is one frame old: with the head turning, glasses
 // slid across the view (12-31). Here the headset is asked again, for the same moment the view will be asked for.
-static std::atomic<int> g_fpFresh{1};
+static std::atomic<int> g_fpFresh{1}, g_fpGlassTrace{0};  // glasstrace n: lab, the next n placings of the glasses
 static float g_fpFreshF[3] = {}; static bool g_fpFreshHave = false;  // under g_fpHeadLock: the look the head was last placed with
 static float g_fpGlassF[3] = {}; static double g_fpGlassT = 0; static std::atomic<int> g_fpOffGlass{0}, g_fpGlassLate{0}, g_fpGlassN{0};  // the same for the glasses
 static std::atomic<int> g_fpOffNow{0}, g_fpOffOld{0};                // hundredths of a degree, most since the last line in the log
-static FpHeadWant FpWantFresh(FpHeadWant w) {
+// FP88: the view also goes along with Sam's head joint, and in a throw that moves centimetres from one frame to the next. Sam is placed first, so
+// the glasses hung where the eyes had been (they slid aside or were gone for a moment). Here the view's coming step is taken ahead, by the joint of this frame.
+static std::atomic<int> g_fpAhead{1}, g_fpEyeGap{0}, g_fpEyeGapN{0}; static float g_fpPutEye[3] = {}; static double g_fpPutT = 0;  // the eyes what he wears was placed by; tenths of a mm, most
+static double FpEaseBy(int bob, bool ride, bool useHead, float gap, double ease, double dt) { const double e = bob == 1 && !ride && useHead ? FpEase(gap) : ease; return e > 0 ? 1.0 - std::exp(-std::clamp(dt, 0.0, 0.1) / e) : 1.0; }
+static const double kFpHeadEase[3] = {0.30, 0.04, 0.0};
+static void FpStepAhead(FpHeadWant& w, const float* view) {
+    if (!g_fpAhead || !w.follows || !view || !(view[2] > 0.1f && view[2] < 2.2f)) return;
+    const double want[3] = {view[0], view[1], view[2] + w.up}, sx = want[0] - w.joint[0], sy = want[1] - w.joint[1], sz = want[2] - w.joint[2];
+    if (!(sx * sx + sy * sy + sz * sz < 0.5 * 0.5)) return;  // a change of place
+    const float side = float(std::sqrt(sx * sx + sy * sy));
+    for (int k = 0; k < 3; ++k) { const float by = float((want[k] - w.joint[k]) * FpEaseBy(w.bob, false, true, k < 2 ? side : float(sz), kFpHeadEase[w.bob], w.dt)); w.base[k] += by; w.eye[k] += by; w.off[k] += by; }
+}
+static FpHeadWant FpWantFresh(FpHeadWant w, const float* view = nullptr) {
+    if (Now() - w.t < 0.25) FpStepAhead(w, view);
     XrEyePose q[2];
     if (g_fpFresh && w.pose && Now() - w.t < 0.25 && XrPeek(q)) {
         const V3 f = QRot(q[0], {0, 0, -1}), u = QRot(q[0], {0, 1, 0});
@@ -391,14 +404,14 @@ static FpHeadWant FpWantFresh(FpHeadWant w) {
             for (int k = 0; k < 3; ++k) w.off[k] = w.eye[k] - w.f[k] * (w.fwd + w.hood) - w.u[k] * (w.up - w.hood * 0.5f);
         }
     }
-    AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpFreshF, w.f, 12); g_fpFreshHave = true; ReleaseSRWLockExclusive(&g_fpHeadLock);
+    AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpFreshF, w.f, 12); g_fpFreshHave = true; memcpy(g_fpPutEye, w.eye, 12); g_fpPutT = Now(); ReleaseSRWLockExclusive(&g_fpHeadLock);
     return w;
 }
 // Under g_fpSkinLock. h: Sam's own head matrix (model space), rot: his model's axes.
 static void FpPutHead(uint8_t* mats, const float* h, const float* rot, const float* own, const float* gameOwn, const float* B) {
     AcquireSRWLockShared(&g_fpHeadLock); FpHeadWant w = g_fpWant; ReleaseSRWLockShared(&g_fpHeadLock);
     if (!FpFollows() || Now() - w.t > 0.25) return;
-    w = FpWantFresh(w);
+    w = FpWantFresh(w, own);
     if (g_fpLeft == 1) { FpMirV(rot, w.off); FpMirV(rot, w.f); FpMirV(rot, w.u); FpMirV(rot, w.eye); }  // the whole of him is mirrored afterwards
     float was[9], to[9] = {w.u[1] * w.f[2] - w.u[2] * w.f[1], w.u[2] * w.f[0] - w.u[0] * w.f[2], w.u[0] * w.f[1] - w.u[1] * w.f[0], w.u[0], w.u[1], w.u[2], w.f[0], w.f[1], w.f[2]};
     for (int r = 0; r < 3; ++r) {
@@ -514,6 +527,16 @@ static void FpRepPut(uint8_t* mr, FpHat* h, const FpPlace& from, const FpPlace& 
     memcpy(rep + 0xa0, &o, 60); h->repMine = o;
 }
 static bool FpGearPlace(FpHat* h, int cat, const FpHeadMove& m, FpPlace& to);  // fp_gear.inc: in the hand
+static std::atomic<uint8_t*> g_fpGlassMr{nullptr};
+static void FpGlassSay(const FpPlace& g, const FpPlace& to, const FpHeadMove& m) {
+    if (g_fpGlassTrace <= 0) return; --g_fpGlassTrace;
+    const float W[9] = {m.u[1] * m.f[2] - m.u[2] * m.f[1], m.u[2] * m.f[0] - m.u[0] * m.f[2], m.u[0] * m.f[1] - m.u[1] * m.f[0], m.u[0], m.u[1], m.u[2], m.f[0], m.f[1], m.f[2]};
+    float L[9]; for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) L[r * 3 + c] = to.a[r * 3] * W[c * 3] + to.a[r * 3 + 1] * W[c * 3 + 1] + to.a[r * 3 + 2] * W[c * 3 + 2];
+    double sam[3] = {}; bool shown = false; FpSamPos(sam, &shown); float a[3], b[3];
+    for (int k = 0; k < 3; ++k) { a[k] = float(g.p[k] - sam[k]) - m.from[k]; b[k] = float(to.p[k] - sam[k]) - m.eye[k]; }
+    auto in = [&](const float* v, int r) { return (v[0] * W[r * 3] + v[1] * W[r * 3 + 1] + v[2] * W[r * 3 + 2]) * 100; };
+    Log("GLASS from the head joint %.1f %.1f %.1f cm, from the eyes %.1f %.1f %.1f, axes %.2f %.2f %.2f / %.2f %.2f %.2f, move %.0f ms old, turned %.0f", in(a, 0), in(a, 1), in(a, 2), in(b, 0), in(b, 1), in(b, 2), L[3], L[4], L[5], L[6], L[7], L[8], (Now() - m.t) * 1000, m.deg);
+}
 static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat, int glass = 0) {
     FpHeadMove m;
     if (hat && FpMoveGet(m)) {
@@ -527,6 +550,7 @@ static void FpHatFollow(uint8_t* mr, FpHat* h, bool hat, int glass = 0) {
             for (int k = 0; k < 3; ++k) to.p[k] = g.p[k] - m.from[k] + m.eye[k] + m.f[k] * on - m.u[k] * up;
         }
         if (glass) { AcquireSRWLockExclusive(&g_fpHeadLock); memcpy(g_fpGlassF, m.f, 12); if (g_fpLeft == 1) FpMirV(g_fpMirror.n, g_fpGlassF); g_fpGlassT = Now(); ReleaseSRWLockExclusive(&g_fpHeadLock); }
+        if (glass) { g_fpGlassMr = mr; FpGlassSay(g, to, m); }
         FpGearPlace(h, glass ? 0 : 1, m, to);
         FpHatPut(mr, to); FpRepPut(mr, h, g, to); h->mine = to; ++c_fpHats;
         static std::atomic<int> says{0};
@@ -1131,6 +1155,7 @@ static void FpModelPut(uint8_t* mr) {
     const int kind = want && g_fpHide == 2 && d < 0.4 * 0.4 && feet > 0.03 * 0.03 ? FpPieceKind(mr) : 0;
     const int glass = kind >= 2 && g_fpGlasses && g_fpHat ? kind : 0; const bool hat = kind == 1 || glass, clear = glass && g_fpGlasses == 2;
     if (glass && g_fpGlassForce) FpGlassPutOn(mr, rep);
+    if (g_fpGlassTrace > 0 && mr == g_fpGlassMr.load() && !glass) Log("GLASS not taken: want %d, kind %d, %.1f cm from the head, %.1f from the feet, joint %d, move had %d", int(want), kind, std::sqrt(d) * 100, std::sqrt(feet) * 100, hang.joint, moved ? 1 : 0);
     if (!hat && along && FpAlongPut(mr, moved)) {}
     else if (moved || (hat && d < 0.05 * 0.05 && now - h.t < 0.5)) FpHatFollow(mr, moved, hat, glass);
     if (hat) d = clear ? 0 : 1e9;  // stays visible, or comes back; of clear glasses only the lenses go
@@ -1545,7 +1570,6 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     else g_fpZ += (sam[2] - g_fpZ) * (1.0 - std::exp(-std::clamp(dt, 0.0, 0.1) / 0.03));
     const double fwd = g_fpFwd / 100.0;
     const double want[3] = {useHead ? head.view[0] : 0.0, useHead ? head.view[1] : 0.0, useHead ? head.view[2] + g_fpUp / 100.0 : blind ? 0.77 + g_fpUp / 100.0 : g_fpHeight / 100.0};
-    static const double kEase[3] = {0.30, 0.04, 0.0};
     if (ride && g_fpHadVeh && g_fpHeadUsed) {  // the eased place goes along with the vehicle's turn and slope at once
         double in_[3], out_[3];
         for (int i = 0; i < 3; ++i) in_[i] = g_fpWasVeh[i * 3] * g_fpOffS[0] + g_fpWasVeh[i * 3 + 1] * g_fpOffS[1] + g_fpWasVeh[i * 3 + 2] * g_fpOffS[2];
@@ -1554,12 +1578,12 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         if (std::fabs(a - b) < 0.02 * b) memcpy(g_fpOffS, out_, 24);
     }
     g_fpHadVeh = ride; if (ride) memcpy(g_fpWasVeh, vx_, 36);
-    const double ease = g_fpHeadUsed || useHead ? kEase[g_fpBob] : 0.3;
+    const double ease = g_fpHeadUsed || useHead ? kFpHeadEase[g_fpBob] : 0.3;
     if (useHead && !g_fpHeadUsed) { g_fpHeadUsed = true; memcpy(g_fpOffS, want, 24); Log("FPB view follows the head joint: %.2f %.2f %.2f from Sam's place", head.off[0], head.off[1], head.off[2]); }
     else if (!g_fpHeadUsed) memcpy(g_fpOffS, want, 24);
     else {
         const float side = float(std::sqrt((want[0] - g_fpOffS[0]) * (want[0] - g_fpOffS[0]) + (want[1] - g_fpOffS[1]) * (want[1] - g_fpOffS[1])));
-        for (int k = 0; k < 3; ++k) { const double e = g_fpBob == 1 && !ride && useHead ? FpEase(k < 2 ? side : float(want[2] - g_fpOffS[2])) : ease; g_fpOffS[k] += (want[k] - g_fpOffS[k]) * (e > 0 ? 1.0 - std::exp(-std::clamp(dt, 0.0, 0.1) / e) : 1.0); }
+        for (int k = 0; k < 3; ++k) g_fpOffS[k] += (want[k] - g_fpOffS[k]) * FpEaseBy(g_fpBob, ride, useHead, k < 2 ? side : float(want[2] - g_fpOffS[2]), ease, dt);
     }
     // The eyes sit in front of the neck on the side the player looks to, as on a real head.
     g_fpEye[0] = sam[0] + g_fpOffS[0] + cg * fwd; g_fpEye[1] = sam[1] + g_fpOffS[1] + sg * fwd; g_fpEye[2] = g_fpZ + g_fpOffS[2];
@@ -1575,7 +1599,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
             w.off[k] = float(g_fpEye[k] - sam[k]) + world(x, y, z) - w.f[k] * (float(fwd) + hood) - w.u[k] * (g_fpUp / 100.0f - hood * 0.5f);
         }
         { float eye[3]; for (int k = 0; k < 3; ++k) eye[k] = float(g_fpEye[k] - sam[k]) + ax[k] * x + ax[6 + k] * y - ax[3 + k] * z; FpOdrTick(eye, g_fpT.gazeYaw, hand, float(dt)); }
-        w.t = now;
+        w.t = now; memcpy(w.joint, g_fpOffS, 24); w.dt = float(dt); w.bob = std::clamp(g_fpBob, 0, 2); w.follows = useHead && g_fpHeadUsed && !ride && !hang;
         {
             static float wasYaw = 0; const float step = FpWrap(g_fpT.viewYaw - wasYaw); wasYaw = g_fpT.viewYaw;
             w.step = g_fpTilt.on || std::fabs(step) > 0.2f ? 0 : step; w.pose = g_poseValid; memcpy(w.ax, ax, sizeof ax);
@@ -1588,6 +1612,7 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
             const int a = apart(g_fpFreshF), b = apart(g_fpWant.f); if (a > g_fpOffNow) g_fpOffNow = a; if (b > g_fpOffOld) g_fpOffOld = b;
             if (now - g_fpGlassT < 0.25) { const int g_ = apart(g_fpGlassF); ++g_fpGlassN; if (g_ > g_fpOffGlass) g_fpOffGlass = g_; if (g_ > a + 20) ++g_fpGlassLate; }
         }
+        if (now - g_fpPutT < 0.1 && w.follows) { float q = 0; for (int k = 0; k < 3; ++k) q += (g_fpPutEye[k] - w.eye[k]) * (g_fpPutEye[k] - w.eye[k]); const int g_ = int(std::sqrt(q) * 10000); if (g_ > g_fpEyeGap) g_fpEyeGap = g_; if (g_ > 50) ++g_fpEyeGapN; if (g_fpGlassTrace > 0) Log("GLASS view: the eyes %.2f cm from where they were taken to be", g_ / 100.0); }
         g_fpWant = w; ReleaseSRWLockExclusive(&g_fpHeadLock);
     }
     {   // Sam's hands: the headset's space to the world as for the view, seen from Sam's place
@@ -1705,7 +1730,8 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
         Log("FPB body: legs %.0f, chest %.0f, you look %.0f; turned %u times, %u things carried along, tipping %.0f degrees", head.yaw * 57.2958f, FpWrap(head.yaw + FpWrap(g_fpTwist.at - head.yaw) * g_fpTwist.Weight()) * 57.2958f, g_fpT.gazeYaw * 57.2958f, c_fpTurned.exchange(0), c_fpAlong.exchange(0), g_fpTip.load() * 57.2958f);
         FpHeadMove mv;
         if (FpMoveGet(mv)) Log("FPB hat and hood: turned %.0f degrees and moved %.0f cm from Sam's own head, %u times the hood, %u the hats (%d of them); placed up to %.1f degrees off your look, a frame ago it was %.1f off; glasses up to %.1f off, %d of %d times later than the head", mv.deg, std::sqrt((mv.to[0] - mv.from[0]) * (mv.to[0] - mv.from[0]) + (mv.to[1] - mv.from[1]) * (mv.to[1] - mv.from[1]) + (mv.to[2] - mv.from[2]) * (mv.to[2] - mv.from[2])) * 100, c_fpHoods.exchange(0), c_fpHats.exchange(0), g_fpHatN.load(), g_fpOffNow.exchange(0) / 100.0f, g_fpOffOld.exchange(0) / 100.0f, g_fpOffGlass.exchange(0) / 100.0f, g_fpGlassLate.exchange(0), g_fpGlassN.exchange(0));
-        else if (g_fpHide == 2 && g_fpHat) Log("FPB hat and hood: not following (no fresh head)");
+        if (g_fpHide == 2 && g_fpHat) Log("FPB glasses, hat, hood: placed up to %.1f cm from your eyes' place, %d frames more than half a cm", g_fpEyeGap.exchange(0) / 100.0, g_fpEyeGapN.exchange(0));
+        if (!FpMoveGet(mv) && g_fpHide == 2 && g_fpHat) Log("FPB hat and hood: not following (no fresh head)");
         Log("FPB Sam %.2f %.2f %.2f, speed %.1f, faces %.0f | game camera %.2f m away, heading %.1f up %.1f, view %.1f, looking %.1f up %.1f, off by %.1f deg, steer %.2f %.2f%s | sticks %.2f %.2f bits %u turn %.3f pad %s (%u reads changed) | head %.2f %.2f %.2f %s, eased %.2f, your head off centre %.2f %.2f %.2f | parts hidden %u, still drawn %u, face and hair %u, still drawn %u", sam[0], sam[1], sam[2], g_fpSpeed, head.yaw * 57.2958f, dist,
             gameYaw * 57.2958f, gamePitch * 57.2958f, g_fpT.viewYaw * 57.2958f, g_fpT.gazeYaw * 57.2958f, headPitch * 57.2958f, g_fpT.offset * 57.2958f, g_fpT.yaw.corr, g_fpT.pitch.corr, in.aim ? " AIM" : "", g_fpPadL.load(), in.rx, bits, turn, in.padFresh ? "read" : "NOT READ", c_fpPad.load(),
             head.off[0], head.off[1], head.off[2], useHead ? "followed" : "NOT FOLLOWED", g_fpOffS[2], last[0] - g_fpNeck.ox, last[1] - g_fpNeck.oy, last[2] - g_fpNeck.oz, c_fpHid.exchange(0), c_fpStillDrawn.exchange(0), c_fpFaceOff.exchange(0), c_fpFaceLeft.exchange(0));
