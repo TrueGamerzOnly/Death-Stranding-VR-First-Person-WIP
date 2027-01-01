@@ -37,8 +37,8 @@ static bool MovieOnScreen();
 static double MovieClosedAgo();          // seconds since the last full-size movie closed (1e9 if none)
 static volatile int g_afterMovieMs = 4000;  // [Fix] AfterMovieStereoMs
 static volatile int g_movieOneView = 1;     // [Fix] MovieOneView
-#define MOD_VERSION "1.2 FP88"
-#define MOD_VERSION_W L"1.2 FP88"
+#define MOD_VERSION "1.2 FP89"
+#define MOD_VERSION_W L"1.2 FP89"
 
 static const char* const kNames[] = {
 #include "winhttp_names.inc"
@@ -5745,6 +5745,7 @@ static void* __fastcall H_Final(void* a, void* b, void* c, void* d, void* e, voi
 }
 
 static double g_lastStereoT = 0;
+#include "viewer_win.inc"
 static void* __fastcall H_Present(void* sc) {
     InterlockedIncrement64(&c_present);
     Seq('P', 0);
@@ -5812,7 +5813,8 @@ static void* __fastcall H_Present(void* sc) {
                     bb->Release();
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {}
-        }
+        } else ViewerDraw(sc);
+        ViewerWatch();
     }
     const uint64_t t1 = UsNow();
     void* r = o_present(sc);
@@ -6005,9 +6007,10 @@ static void* __fastcall H_Gmu(uint8_t* m) {
     return o_gmu(m);
 }
 
-static std::atomic<HWND> g_gameWnd{nullptr};
 static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     g_gameWnd = h;
+    LRESULT mine = 0;
+    if (FullMessage(h, msg, w, l, &mine)) return mine;
     if (g_vr.load() && g_forceFocus && msg == WM_ACTIVATEAPP && w == 0) return 0;  // VR keeps the game active
     return o_wndproc(h, msg, w, l);
 }
@@ -6016,7 +6019,7 @@ static LRESULT CALLBACK H_Wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
 static std::atomic<bool> g_menuOpen{false}, g_padSwallow{false}, g_keysSwallow{false}, g_menuKeys{false};
 static std::atomic<bool> g_menuDs{false};  // the menu was last driven by a DualSense: show its button names
 static int g_menuTab = 0, g_menuRow = 0;
-enum Item { I_FPGEAR, I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPTOSS, I_FPTOUCH, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
+enum Item { I_PCVIEW, I_PCFULL, I_PCWIDE, I_PCSTEADY, I_FPGEAR, I_BTSHARP, I_FPODR, I_FPHOOD, I_FPSTRAP, I_FPSIZE, I_FPCHEST, I_STEREO, I_RECENTER, I_PITCH, I_HUDMODE, I_RES, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_MSIZE, I_MX, I_MY, I_MDIST, I_SNAP, I_CLOSE, I_SAMEPOINT, I_CLOUDSHARP, I_CENTRED, I_OCCL, I_TILES, I_DLSSMV, I_LOADBASE, I_LOADPERF, I_PICTURE, I_VIEW, I_WORLDSCALE, I_TILEEYE, I_VOLEYE, I_SWAPHALVES, I_SHADOWQ, I_MISTEYE, I_HIRESTEX, I_VIGNETTE, I_RBMV, I_SNAPSERIES, I_FPHEIGHT, I_FPFWD, I_FPNEAR, I_FPTURN, I_FPBOB, I_FPHIDE, I_FPGLASS, I_FPVISOR, I_SCANTEST, I_SCANMARKS, I_ROUTELINE, I_GUNLINE, I_RINGS, I_LASER, I_FPVEH, I_FPTILT, I_FPHAND, I_FPBEAM, I_FPSTOCK, I_FPCOCK, I_FPARMS, I_FPGRAB, I_FPTOSS, I_FPTOUCH, I_FPRACK, I_FPWRIST, I_FPWRISTCM, I_FPDS2, I_FPMOVES, I_FPSNAP, I_FPSIGHT, I_FPLOOK, I_FPLEFT };
 struct Tab { const wchar_t* name; std::vector<Item> items; };
 // Build 52 (Steve, 2026-11-29): player options only, no tab longer than the six rows the panel shows (no scrolling).
 // The test rows (occlusion culling, light tile lists, both eyes from one point) are gone from the menu; their lab commands stay.
@@ -6031,13 +6034,14 @@ static const Tab kTabs[] = {
     {L"GRAPHICS", {I_BTSHARP, I_CLOUDSHARP, I_HIRESTEX, I_LOADBASE, I_LOADPERF}},
     {L"HUD", {I_HUDMODE, I_FPWRIST, I_FPWRISTCM, I_HUDSIZE, I_HUDX, I_HUDY, I_HUDDIST, I_PICTURE}},
     {L"MENU", {I_MSIZE, I_MX, I_MY, I_MDIST, I_CLOSE}},
+    {L"PC VIEW", {I_PCVIEW, I_PCFULL, I_PCWIDE, I_PCSTEADY}},  // FP89
     // Build 248 (Steve, 2026-12-13): DEVELOPER tab always shown, for his headset snapshots.
     {L"DEVELOPER", {I_SNAP, I_SNAPSERIES, I_ROUTELINE, I_RINGS, I_LASER, I_GUNLINE, I_SCANMARKS}},
     // Shown only with [VR] ShowTestTab=1.
     {L"FIXES", {I_DLSSMV, I_CENTRED, I_TILEEYE, I_MISTEYE}},
     {L"TEST", {I_SWAPHALVES, I_TILES, I_SAMEPOINT, I_SHADOWQ, I_VIGNETTE, I_RBMV}},
 };
-static const int kPlayerTabs = 6, kAllTabs = 8;
+static const int kPlayerTabs = 7, kAllTabs = 9;
 static_assert(sizeof(kTabs) / sizeof(kTabs[0]) == kAllTabs, "tab count");
 static int g_showTestTab = 0;  // [VR] ShowTestTab
 static int TabCount() { return g_showTestTab ? kAllTabs : kPlayerTabs; }
@@ -6089,6 +6093,29 @@ static void ItemText(Item it, wchar_t (&name)[64], wchar_t (&value)[64], wchar_t
     value[0] = 0;
     g_rowLocked = false;
     switch (it) {
+    case I_PCVIEW:
+        wcscpy_s(name, L"PC window");
+        wcscpy_s(value, g_pcView == 1 ? L"Left eye" : g_pcView == 2 ? L"Right eye" : L"Both eyes");
+        swprintf_s(tip, L"What the game's window on your PC shows, for streaming, recording and people who watch. One eye: a normal picture with the HUD and this menu. "
+                        L"Both eyes: the two pictures side by side. Changes nothing in the headset.");
+        break;
+    case I_PCFULL:
+        wcscpy_s(name, L"PC full screen");
+        wcscpy_s(value, g_pcFull ? L"On" : L"Off");
+        swprintf_s(tip, L"On: the game's window fills the whole screen it is on, without a frame. Off: the window as it was. Changes nothing in the headset.");
+        break;
+    case I_PCWIDE:
+        wcscpy_s(name, L"PC view width");
+        swprintf_s(value, L"%d\u00B0", g_pcWide);
+        g_rowLocked = g_pcView == 0;
+        swprintf_s(tip, L"How much the PC window shows from left to right. Lower is closer, higher shows more but stretches the sides. It stops where your headset's picture ends. Only with one eye.");
+        break;
+    case I_PCSTEADY:
+        wcscpy_s(name, L"PC steady picture");
+        wcscpy_s(value, g_pcSteady ? L"On" : L"Off");
+        g_rowLocked = g_pcView == 0;
+        swprintf_s(tip, L"On: small shakes of your head are taken out of the PC window, so it is easier to watch. Off: it moves just as your head does. Only with one eye.");
+        break;
     case I_RECENTER:
         wcscpy_s(name, L"Recenter");
         swprintf_s(tip, L"Puts the view, the HUD and this menu in front of you as you sit now. Press A or Enter. The headset's own recenter does the same.");
@@ -6462,7 +6489,7 @@ static void MenuDraw() {
     };
     bracket(12, 12, kMenuW - 12, kMenuH - 12, 36, line);
     HFONT title = CreateFontW(30, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift Light");
-    HFONT tabF = CreateFontW(TabCount() >= 5 ? 24 : 30, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+    HFONT tabF = CreateFontW(TabCount() >= 7 ? 20 : TabCount() >= 5 ? 24 : 30, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
     HFONT rowF = CreateFontW(34, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift Light");
     HFONT tipF = CreateFontW(27, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift Light");
     HFONT smallF = CreateFontW(22, 0, 0, 0, FW_LIGHT, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift Light");
@@ -6480,7 +6507,7 @@ static void MenuDraw() {
     // Tabs: thin underline under the open one.
     SelectObject(dc, tabF);
     const int tabTop = 72, tabBottom = 116, tabW = (kMenuW - 80) / TabCount();
-    SetTextCharacterExtra(dc, 4);
+    SetTextCharacterExtra(dc, TabCount() >= 7 ? 2 : 4);
     for (int t = 0; t < TabCount(); ++t) {
         const int l = 40 + t * tabW;
         RECT a{l, tabTop, l + tabW, tabBottom};
@@ -6599,6 +6626,10 @@ static void MenuChange(int dir) {
     case I_SHADOWQ: g_testShadow = (g_testShadow + 1) % 3; g_oneShotShadow = g_testShadow; SendSettings("test: shadow quality"); Log("TEST shadow quality %d", g_testShadow); break;
     case I_TILEEYE: g_idxVp = g_idxVp == 1 ? 0 : 1; IniPut(L"Fix", L"TileIndexPerEye", g_idxVp); Log("SETTINGS light tiles per eye %s", g_idxVp == 1 ? "on" : "off"); break;
     case I_CENTRED: g_centredViews = !g_centredViews; XrSetSymmetricView(g_centredViews != 0); IniPut(L"VR", L"CentredViews", g_centredViews); Log("SETTINGS centred eye views %s", g_centredViews ? "on" : "off"); break;
+    case I_PCVIEW: g_pcView = (g_pcView + (dir < 0 ? 2 : 1)) % 3; ViewerSave("menu"); break;
+    case I_PCFULL: g_pcFull = !g_pcFull; ViewerSave("menu"); break;
+    case I_PCWIDE: if (dir && g_pcView) { g_pcWide = std::clamp(g_pcWide + 5 * dir, 60, 110); ViewerSave("menu"); } break;
+    case I_PCSTEADY: if (g_pcView) { g_pcSteady = !g_pcSteady; ViewerSave("menu"); } break;
     case I_PICTURE: { int m = (XrPictureMode() + (dir < 0 ? 2 : 1)) % 3; XrSetPictureMode(m); IniPut(L"VR", L"Picture", m); break; }
     case I_LOADBASE:
     case I_LOADPERF:
@@ -8240,6 +8271,10 @@ static void Command(const std::string& line) {
     if (c == "boxwhole") { g_boxWhole = uint32_t(v); Log("LAB volumes whole %u", uint32_t(v)); return; }
     if (c == "boxskip") { g_boxSkip = uint32_t(v); Log("LAB volumes skipped %u", uint32_t(v)); return; }
     if (c == "cubetell") { g_cubeTell = int(v); return; }
+    if (c == "pcview") { g_pcView = std::clamp(int(v), 0, 2); ViewerSave("lab"); return; }
+    if (c == "pcfull") { g_pcFull = v != 0; ViewerSave("lab"); return; }
+    if (c == "pcwide") { g_pcWide = std::clamp(int(v), 60, 110); ViewerSave("lab"); return; }
+    if (c == "pcsteady") { g_pcSteady = v != 0; ViewerSave("lab"); return; }
     if (c == "mist") { g_fpMistOn = int(v); Log("LAB mist with the hand %d", int(v)); return; }
     if (c == "glassahead") { g_fpAhead = int(v); Log("LAB glasses ahead %d", int(v)); return; }
     if (c == "glasstrace") { g_fpGlassTrace = int(v); return; }
@@ -9052,6 +9087,7 @@ static DWORD WINAPI StartThread(void*) {
     g_showTestTab = IniInt(L"VR", L"ShowTestTab", 0) ? 1 : 0;  // build 245: FIXES and TEST tabs for headset testing only
     if (g_menuTab >= TabCount()) g_menuTab = 0;
     g_rbMvChoice = std::clamp(IniInt(L"Test", L"RebuiltDlssVectors", 0), 0, 2);
+    ViewerLoad();
     XrSetPictureMode(std::clamp(IniInt(L"VR", L"Picture", 0), 0, 2));  // (the old key CloudsPerEye may still hold 3 from build 32; ignored)  // 3: the game's cloud reuse per eye (2026-11-27)
     g_cloudCs = IniInt(L"Fix", L"CloudMarchPerEye", 1);
     g_inscatterFix = IniInt(L"Fix", L"SkyInscatterPerEye", 1);

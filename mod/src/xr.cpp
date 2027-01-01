@@ -110,6 +110,7 @@ static bool Fn(const char* name, T& out) {
     return true;
 }
 
+static bool PanelsWanted();  // viewer_xr.inc: the HUD and menus are needed as pictures per eye
 static uint64_t NowUs() {
     static LARGE_INTEGER f = [] { LARGE_INTEGER x; QueryPerformanceFrequency(&x); return x; }();
     LARGE_INTEGER c;
@@ -1184,6 +1185,7 @@ void XrMenuShow(const uint32_t* rgba, int width, int height) {
 void XrMenuHide() { g_menuVisible = false; }
 
 #include "picture.inc"
+#include "viewer_xr.inc"
 
 // The head's centre and facing in `space` at the frame's time.
 static bool HeadIn(XrSpace space, XrTime t, XrVector3f* pos, XrQuaternionf* q) {
@@ -1244,7 +1246,7 @@ static bool MenuRecord(ID3D12GraphicsCommandList* l, XrCompositionLayerQuad* out
         Log("MENU moved to its new placement from where it was opened (%.2f %.2f %.2f)", g_menuPose.position.x, g_menuPose.position.y, g_menuPose.position.z);
     }
     if (!g_menuPlaced) return false;
-    if (g_menuDirty.exchange(false) || (XrPictureSteady() && !PanelHave(kPanelMenu))) {
+    if (g_menuDirty.exchange(false) || (PanelsWanted() && !PanelHave(kPanelMenu))) {
         void* mapped = nullptr;
         if (SUCCEEDED(g_menuUpload->Map(0, nullptr, &mapped))) {
             std::lock_guard<std::mutex> lk(g_menuLock);
@@ -1979,14 +1981,17 @@ static DWORD WINAPI XrWorker(void*) {
             if (haveScreen && !worldBehind) haveMasks = EdgeMasks(l, g_screenQuad, fs.predictedDisplayTime, &maskAcq);
             else if (!worldBehind && haveHud && g_holdOn.load() && !g_holdLook.load() && g_heldPanel.load()) haveMasks = EdgeMasks(l, g_hudQuad, fs.predictedDisplayTime, &maskAcq);
             bool steady = false;
-            if (XrPictureSteady()) {
+            bool drawn = false;
+            if (PanelsWanted()) {
                 PanelsBegin();
                 if (haveScreen) PanelAdd(kPanelScreen, g_screenQuad);
                 if (haveHud) PanelAdd(kPanelHud, g_hudQuad);
                 if (haveLow) PanelAdd(kPanelHud, g_hudLowQuad);
                 if (haveWrist) PanelAdd(kPanelWrist, g_wristQuad);
                 if (haveMenu) PanelAdd(kPanelMenu, g_menuQuad);
-                steady = PanelsRender(l, viewPoses, viewFovs, frameSpace);
+                const bool send = XrPictureSteady();
+                drawn = PanelsRender(l, viewPoses, viewFovs, frameSpace, send);
+                steady = drawn && send;
             }
             if (steady) {
                 layers[layerCount++] = reinterpret_cast<XrCompositionLayerBaseHeader*>(&g_picLayer);
@@ -2001,6 +2006,7 @@ static DWORD WINAPI XrWorker(void*) {
             l->Close();
             ID3D12CommandList* lists[] = {l};
             g_queue->ExecuteCommandLists(1, lists);
+            g_viewPanels = drawn;
             const uint64_t v = ++g_xrFenceValue;
             g_queue->Signal(g_xrFence, v);
             g_xrRingValue[g_xrRingIndex] = v;

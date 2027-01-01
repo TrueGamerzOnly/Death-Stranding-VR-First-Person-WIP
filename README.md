@@ -168,6 +168,17 @@ To put on a hat or glasses, hold D-pad up in the game. What you put behind your 
 | Load best VR performance (GRAPHICS) | Sets the game's graphics for the highest frame rate |
 | Resolution, Stereo (GENERAL) | The picture size per eye, and Rebuilt Stereo for less load on the graphics card |
 
+**PC window, for streaming and recording (PC VIEW)**
+
+| Setting | Choices |
+|---|---|
+| PC window | Right eye, Left eye, or Both eyes side by side |
+| PC full screen | Off, or On: the window fills the whole screen |
+| PC view width | 95 degrees, 60 to 110. Lower is closer |
+| PC steady picture | On: small shakes of your head are taken out, or Off |
+
+None of these change what you see in the headset. They need FP89 or newer.
+
 The MENU tab moves and resizes the menu itself. Recenter and the third person settings are under GENERAL.
 
 ## Good to know

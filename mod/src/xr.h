@@ -102,6 +102,10 @@ bool XrSubmitFrame(ID3D12Resource* scene, uint32_t sceneState, const int sceneRe
 // uiLeftHalf: with two views the game draws its whole HUD once per eye, side by side; the panel takes the left copy.
 // Present thread: no 3D world now (title, menus, loading): this picture (the game's back buffer) goes on a flat screen in the room.
 bool XrSubmitScreen(ID3D12Resource* picture, uint32_t state);
+// FP89: the window's own picture for people who watch (viewer_xr.inc). mode: 0 both eyes side by side, 1 left eye, 2 right eye.
+void XrSetViewer(int mode, int degrees, bool steady);
+bool XrDrawViewer(ID3D12Resource* back, float aspect);  // Present thread, before the game shows `back`; false: nothing drawn
+uint64_t XrViewerDrawn();
 // mono: one view only (loading, pause): both eyes get the whole rectangle.
 
 // Recenter: the seated space is re-placed at the head's position and facing (yaw only). The HUD and menu follow.

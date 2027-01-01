@@ -194,7 +194,7 @@ static bool PanelHave(int slot) { return g_panelTex[slot].tex != nullptr; }
 
 // image: a swapchain image in the render target state, already holding this frame's picture.
 static void PanelMirror(ID3D12GraphicsCommandList* list, int slot, ID3D12Resource* image, int w, int h) {
-    if (!XrPictureSteady() || !PicPipelines()) return;
+    if (!PanelsWanted() || !PicPipelines()) return;
     PanelTex& m = g_panelTex[slot];
     if (!m.tex || m.w != w || m.h != h) {
         if (m.tex) {
@@ -249,10 +249,10 @@ static void PanelAdd(int slot, const XrCompositionLayerQuad& q) {
           (q.layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT) ? 1.0f : 0.0f, premul ? 1.0f : 0.0f}};
 }
 
-// Draws each eye's panels and copies them to the overlay swapchains. False if nothing to send.
-static bool PanelsRender(ID3D12GraphicsCommandList* list, const XrPosef poses[2], const XrFovf fovs[2], XrSpace space) {
+// Draws each eye's panels and copies them to the overlay swapchains (send; FP89: else only for the window). False if nothing to send.
+static bool PanelsRender(ID3D12GraphicsCommandList* list, const XrPosef poses[2], const XrFovf fovs[2], XrSpace space, bool send) {
     if (!g_picCount || !PicPipelines()) return false;
-    if (!EnsureChain(g_picChain[0], g_eyeW, g_eyeH) || !EnsureChain(g_picChain[1], g_eyeW, g_eyeH)) return false;
+    if (send && (!EnsureChain(g_picChain[0], g_eyeW, g_eyeH) || !EnsureChain(g_picChain[1], g_eyeW, g_eyeH))) return false;
     list->SetDescriptorHeaps(1, &g_picHeap);
     list->SetComputeRootSignature(g_picRoot);
     list->SetPipelineState(g_picPso);
@@ -284,6 +284,7 @@ static bool PanelsRender(ID3D12GraphicsCommandList* list, const XrPosef poses[2]
         uav.ptr += static_cast<UINT64>(kPanelSlots + e) * g_picInc;
         list->SetComputeRootDescriptorTable(2, uav);
         list->Dispatch((g_eyeW + 31) / 32, (g_eyeH + 31) / 32, 1);
+        if (!send) continue;
         ID3D12Resource* dst = Acquire(g_picChain[e].chain, g_picChain[e].images);
         if (!dst) continue;
         g_picAcquired[e] = true;
@@ -296,6 +297,7 @@ static bool PanelsRender(ID3D12GraphicsCommandList* list, const XrPosef poses[2]
         g_picViews[e].subImage.swapchain = g_picChain[e].chain;
         g_picViews[e].subImage.imageRect.extent = {g_eyeW, g_eyeH};
     }
+    if (!send) return true;
     g_picLayer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     g_picLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     g_picLayer.space = space;
