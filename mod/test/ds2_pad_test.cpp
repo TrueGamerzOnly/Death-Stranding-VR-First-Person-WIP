@@ -82,7 +82,7 @@ static void Fp86Test() {
     const auto X = [](Own& g) { return (g.o.buttons & 0x4000) != 0; };
     const auto Shut = [](Own& g, int h, float v) { (h ? g.r.rg : g.r.lg) = v; };
     for (int h = 0; h < 2; ++h) { const float s = h ? 1.0f : -1.0f; const V low{0.50f * s, 0.90f, -0.10f}, up{0.42f * s, 1.05f, -0.12f};
-        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); g.Run(1); Check(!(g.all & 0x4000), "open hand low: nothing yet"); Shut(g, h, 1); g.Run(1); Check(!(g.all & 0x4000), "  closed on it: still nothing"); Check((h ? g.o.rt : g.o.lt) < 0.1f, "  and no hand on the strap");
+        { Own g; g.w.collect = 1; g.Go(h, low, 0.3); g.Run(1); Check(!(g.all & 0x4000), "open hand low: nothing yet"); Shut(g, h, 1); g.Run(0.4); Check(!(g.all & 0x4000), "  closed on it: still nothing"); Check((h ? g.o.rt : g.o.lt) < 0.1f, "  and no hand on the strap");
           g.Go(h, up, 0.2); g.Run(0.1); Check(X(g), "  pulled: X is held"); g.w.collect = 0; g.Run(0.3); Check(X(g), "  the prompt goes: held on"); g.w.collects = 1; g.Run(1); Check(X(g), "  taken, hand still closed: held on for more");
           g.w.collect = 1; g.w.collects = 3; g.Run(0.5); g.w.collect = 0; g.Run(1.5); Check(X(g), "  the next one too"); g.w.collects = 0; g.Run(1.3); Check(!X(g), "  the nest is empty: let go"); g.w.collect = 1; g.all = 0; g.Run(1); Check(!(g.all & 0xF000), "  a new one needs a new grab"); }
         { Own g; g.w.collect = 2; g.Go(h, {0.50f * s, 1.25f, -0.10f}, 0.3); g.Run(1); Check(!(g.all & 0x4000), "a cryptobiote, open hand: nothing"); Shut(g, h, 1); g.Run(1); g.Go(h, up, 0.3); g.Run(1); Check(!(g.all & 0x4000) && g.a.has == 16 << h, "  closed: stays in the hand, not taken yet");
@@ -112,6 +112,34 @@ static void Fp86Test() {
     { Own g; g.w.collect = 1; g.w.tips = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(0.1); Check((g.o.buttons & 0x4000) != 0, "on a slope he leans: collects all the same"); }
     { Own g; g.w.collect = 1; g.w.unsteady = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(1); Check(!(g.all & 0x4000), "Sam is falling: nothing"); }
     { Own g; g.w.collect = 1; g.w.armed = true; g.Go(1, {0.50f, 0.90f, -0.10f}, 0.3); g.r.rg = 1; g.Run(0.2); g.Go(1, {0.42f, 1.05f, -0.12f}, 0.2); g.Run(1); Check(!(g.all & 0x4000), "the gun hand: nothing"); g.Go(0, {-0.50f, 0.90f, -0.10f}, 0.3); g.r.lg = 1; g.Run(0.2); g.Go(0, {-0.42f, 1.05f, -0.12f}, 0.2); g.Run(0.1); Check(X(g), "  the free hand: takes it"); }
+}
+static void Fp90Test() {
+    printf("-- FP90: magnet, straps with a grip already held, hand to hand\n");
+    const auto X = [](Own& g) { return (g.o.buttons & 0x4000) != 0; };
+    for (int h = 0; h < 2; ++h) { const float s = h ? 1.0f : -1.0f; const int k = 1 - h; const V near_{0.20f * s, 1.25f, -0.35f}, strap{0.14f * s, 1.30f, -0.12f}, mid{0.05f * s, 1.15f, -0.40f}, midk{-0.05f * s, 1.15f, -0.40f};
+        const auto Shut = [&](Own& g, int i, float v) { (i ? g.r.rg : g.r.lg) = v; };
+        { Own g; g.w.collect = 1; g.Go(h, near_, 0.3); g.Run(0.5); Check(g.a.has == 0, "a crystal near, open hand in front: nothing"); Shut(g, h, 1); g.Run(0.2); Check(g.a.has == 1 << h && !X(g), "  closed without reaching down: in the hand"); g.Run(0.7); Check(X(g), "  held, no pull: collected by itself"); }
+        { Own g; g.w.collect = 1; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.8); Check(X(g), "a crystal that is not taken: X is held"); bool up = false; for (int i = 0; i < 120; ++i) { g.One(); up = up || !X(g); } Check(up && X(g), "  let go for a moment and pressed again"); }
+        { Own g; g.w.collect = 2; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.1); Check(g.a.has == 16 << h, "a cryptobiote near, closed in front: in the hand"); }
+        { Own g; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(1.0); g.w.collect = 2; g.Run(0.05); g.w.collect = 0; Check(g.a.has == 16 << h, "closed a second before the offer: still got it"); }
+        { Own g; g.Go(h, near_, 0.3); g.w.collect = 2; g.Run(0.1); g.w.collect = 0; g.Run(0.2); Shut(g, h, 1); g.Run(0.05); Check(g.a.has == 16 << h, "the offer blinks just then: still got it"); }
+        { Own g; g.Run(0.2); Shut(g, h, 1); g.Run(1.5); g.w.collect = 1; g.Run(0.5); Check(g.a.has == 0, "a grip held for long while he walks by: takes nothing"); }
+        { Own g; g.w.collect = 1; g.Go(h, strap, 0.3); Shut(g, h, 1); g.Run(0.3); Check(g.a.has == 0 && g.a.belt[h], "a crystal near, closed at the strap: the strap"); }
+        // straps
+        { Own g; g.w.strapOnly = true; Shut(g, h, 1); g.Run(0.5); Check(!g.a.belt[h], "a grip held at the side: no strap"); g.Go(h, strap, 0.3); g.Run(0.2); Check(g.a.belt[h] && !g.a.belt[k], "  brought to the strap, still held: has it"); g.Go(h, near_, 0.3); Check(g.a.belt[h], "  pulled away: still has it"); Shut(g, h, 0); g.Run(0.1); Check(!g.a.belt[h], "  opened: let go"); Check(g.all == 0, "  and no button"); }
+        { Own g; g.w.strapOnly = true; Shut(g, h, 1); g.Go(h, {0.35f * s, 1.20f, -0.10f}, 0.3); g.Go(h, {0.02f * s, 1.60f, -0.40f}, 0.12); g.Run(0.2); Check(!g.a.belt[h], "a held grip that only passes the strap: nothing"); }
+        { Own g; g.w.armed = true; Shut(g, h, 1); g.Run(0.3); g.Go(h, strap, 0.3); g.Run(0.3); Check(!g.a.belt[h], "a weapon out: no strap"); }
+        { Own g; g.w.holds[h] = true; Shut(g, h, 1); g.Run(0.3); g.Go(h, strap, 0.3); g.Run(0.3); Check(!g.a.belt[h], "a package in that hand: no strap"); }
+        { Own g; g.w.collect = 2; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.1); g.Go(h, strap, 0.3); g.Run(0.4); Check(!g.a.belt[h] && g.a.has == 16 << h, "a cryptobiote in that hand: stays there, no strap"); }
+        // hand to hand
+        { Own g; g.w.collect = 2; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, mid, 0.3); g.Go(k, midk, 0.3); g.Run(0.2); Check(g.a.has == 16 << h, "a cryptobiote, the other hand open at it: stays"); Shut(g, k, 1); g.Run(0.05); Check(g.a.has == 16 << k, "  closed: it has it now"); Shut(g, h, 0); g.Run(1); Check(g.a.has == 16 << k, "  the first opened: still there"); Check(!(g.all & 0xF000), "  no button on the way");
+          g.w.low[k] = g.m.back[k] = true; g.Go(k, {-0.10f * s, 0.95f, 0.20f}, 0.3); g.Run(0.1); Check(X(g), "  and put away with that hand"); }
+        { Own g; g.w.collect = 2; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.2); g.Go(h, mid, 0.3); g.Go(k, midk, 0.3); Shut(g, h, 0); g.Run(0.2); Shut(g, k, 1); g.Run(0.1); Check(g.a.has == 16 << k, "opened a moment before the other one closes: still handed over"); }
+        { Own g; g.w.collect = 2; g.Go(h, near_, 0.3); Shut(g, h, 1); g.Run(0.2); g.w.collect = 0; g.Run(0.5); g.Go(k, {-0.35f * s, 1.15f, -0.40f}, 0.3); Shut(g, k, 1); g.Run(0.2); Check(g.a.has == 16 << h, "the other hand closes far from it: stays"); }
+        { Own g; g.w.holds[h] = true; Shut(g, h, 1); g.Run(0.3); Shut(g, k, 1); g.Run(0.05); Check(g.m.shutOn[k] && !g.m.shutOn[h], "a package: the other hand closes, said so"); g.w.passing[h] = true; Shut(g, h, 0); g.Run(0.3); Check((h ? g.o.rt : g.o.lt) == 1 && !g.m.let[h], "  on its way: the first hand may open, it is not dropped");
+          g.w.passing[h] = false; g.w.holds[h] = false; g.w.holds[k] = true; g.Run(0.1); Check((h ? g.o.rt : g.o.lt) == 0 && (k ? g.o.rt : g.o.lt) == 1, "  there: only the other hand holds"); }
+        { Own g; g.w.holds[h] = true; Shut(g, h, 1); g.Run(0.3); Shut(g, k, 1); g.Run(0.05); g.w.holds[h] = false; g.w.holds[k] = true; g.Run(0.3); Check((h ? g.o.rt : g.o.lt) == 0 && (k ? g.o.rt : g.o.lt) == 1, "handed over, the first hand still closed: takes nothing else"); }
+    }
 }
 static void Fp73Test() {
     printf("-- FP73: a ladder put down by hand\n");
@@ -312,7 +340,7 @@ static void MovesTest() {
     { Rig g; g.mode = 3; g.r.rt = 0.7f; g.r.lg = g.r.rg = 1; g.b.grip[0].p = {-0.2f, 1.2f, -0.4f}; g.b.grip[1].p = {0.2f, 1.2f, -0.4f}; g.Run(0.1); Check(g.o.rt == 0.7f && g.o.lt == 0 && g.o.lx == 0, "vehicle: the triggers are the pedals"); g.b.grip[0].p.y = 1.3f; g.b.grip[1].p.y = 1.1f; g.Run(0.1); Check(g.o.lx > 0.7f, "  right hand down: turns right"); g.r.lx = -0.5f; g.Run(0.05); Check(g.o.lx == -0.5f, "  the thumb wins"); }
     { Rig g; g.b.head = g.b.hand[0] = g.b.hand[1] = false; g.r.lg = 1; g.r.a = true; g.Run(0.1); Check(g.o.lt == 1 && g.o.buttons == 0x8000, "headset or hands not seen: the buttons still work"); }
     Fp66Test(); Fp86Test();
-    Fp73Wheel(); Fp73Rack(); Fp74Test(); Fp80Test(); Fp73Test(); Fp71Test();
+    Fp73Wheel(); Fp73Rack(); Fp74Test(); Fp90Test(); Fp80Test(); Fp73Test(); Fp71Test();
     MovesTest();
     printf("%d failed\n", bad);
     return bad != 0;

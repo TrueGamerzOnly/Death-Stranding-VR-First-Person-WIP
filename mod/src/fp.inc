@@ -80,6 +80,7 @@ static bool g_fpOn = false;
 static double g_fpEye[3] = {};
 static float g_fpAx[9] = {};           // right, forward, up of the level view
 static int g_fpArms = 1;                          // [FirstPerson] Arms
+static int g_fpShots = 0; static double g_fpFarAt = 12.0;  // [FirstPerson] CameraShots: 1 the game may show Sam from far away while he walks (its scripted zoom-outs), 0 the view stays in his head (FP90)
 static int g_fpToss = 1;                          // [FirstPerson] ThrowByHand: a package leaves the hand when it opens, as fast as the hand is, without Sam's throw
 static int g_fpGearOn = 1;                        // [FirstPerson] WearByHand: hats, glasses and the hood by hand
 static int g_fpTouchOn = 1;                       // [FirstPerson] GrabWhereTouched: a package the hand touches stays in the hand as it was touched
@@ -128,7 +129,7 @@ static void FpLoad() {
     g_fpBeamPct = std::clamp(IniInt(L"FirstPerson", L"LaserStrength", 45), 5, 100);
     g_fpArms = IniInt(L"FirstPerson", L"Arms", 1) ? 1 : 0;
     g_fpGrab = IniInt(L"FirstPerson", L"GrabByHand", 1) ? 1 : 0;
-    g_fpToss = IniInt(L"FirstPerson", L"ThrowByHand", 1) ? 1 : 0; g_fpTouchOn = IniInt(L"FirstPerson", L"GrabWhereTouched", 1) ? 1 : 0; g_fpGearOn = IniInt(L"FirstPerson", L"WearByHand", 1) ? 1 : 0;
+    g_fpShots = IniInt(L"FirstPerson", L"CameraShots", 0) ? 1 : 0; g_fpToss = IniInt(L"FirstPerson", L"ThrowByHand", 1) ? 1 : 0; g_fpTouchOn = IniInt(L"FirstPerson", L"GrabWhereTouched", 1) ? 1 : 0; g_fpGearOn = IniInt(L"FirstPerson", L"WearByHand", 1) ? 1 : 0;
     g_fpRack = IniInt(L"FirstPerson", L"ToolRack", 1) ? 1 : 0;
     g_fpWrist = IniInt(L"FirstPerson", L"WristHud", 1) ? 1 : 0;
     g_fpDs2 = IniInt(L"FirstPerson", L"Ds2Controls", 0) ? 1 : 0;
@@ -172,7 +173,7 @@ static void FpSave() {
     IniPut(L"FirstPerson", L"HandAim", g_fpHandAim);
     IniPut(L"FirstPerson", L"Arms", g_fpArms);
     IniPut(L"FirstPerson", L"GrabByHand", g_fpGrab);
-    IniPut(L"FirstPerson", L"ThrowByHand", g_fpToss); IniPut(L"FirstPerson", L"GrabWhereTouched", g_fpTouchOn); IniPut(L"FirstPerson", L"WearByHand", g_fpGearOn);
+    IniPut(L"FirstPerson", L"CameraShots", g_fpShots); IniPut(L"FirstPerson", L"ThrowByHand", g_fpToss); IniPut(L"FirstPerson", L"GrabWhereTouched", g_fpTouchOn); IniPut(L"FirstPerson", L"WearByHand", g_fpGearOn);
     IniPut(L"FirstPerson", L"ToolRack", g_fpRack);
     IniPut(L"FirstPerson", L"WristHud", g_fpWrist);
     IniPut(L"FirstPerson", L"Ds2Controls", g_fpDs2);
@@ -1375,7 +1376,10 @@ static void FpViewTick(const double* pos, const float* R, const float* F, const 
     else {
         const double dx = pos[0] - sam[0], dy = pos[1] - sam[1], dz = pos[2] - sam[2] - 1.5;
         dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist > (ride || hang ? 30.0 : 12.0)) why = "game camera is far from Sam";
+        // FP90: the slow zoom-outs while Sam walks on (user's log 01-01: 12 m and more away for 39 s, no cutscene flag). A page with a stage of its own far away is no such shot.
+        const bool far_ = dist > (ride || hang ? std::max(30.0, g_fpFarAt) : g_fpFarAt), stay = far_ && !g_fpShots && !g_heldLook && !g_heldMenuOn && !g_fpMenu && !g_fpTerm && dist < 400;
+        { static bool was_ = false; static int says = 0; if (stay != was_ && (stay || !far_) && says++ < 100) Log("FPB the game's camera %s (%.1f m from Sam's head), first person stays", stay ? "goes far away" : "is back", dist); was_ = stay; }
+        if (far_ && !stay) why = "game camera is far from Sam"; else if (stay) {}
         // At his head the game shows its own look-around view: the picture stays the mod's. Turning in place away from him: a room's fixed camera.
         else if (g_pivotOn && !notRoom && !ride && !(now - rodeAt < 12 && g_fpAction.load() == 1) && dist > 0.9 && g_fpAction.load() != 5 && (now - g_fpRoomSeen.load() > 0.5 || now - g_fpRoomBack.load() < 0.3)) why = "camera turns in place (private room)";
         else { static bool near_ = false; static int says = 0; const bool is = !ride && dist < 0.4; if (is != near_ && says++ < 60) Log("FPB the game's own look-around camera %s, first person stays", is ? "on" : "off"); near_ = is; }

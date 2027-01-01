@@ -65,11 +65,12 @@ Every button still works, so you only need the moves you like. To turn off the g
 |---|---|
 | Close a hand on a package | Picks it up. Touch it and it stays in your hand just as you grabbed it, by a corner too. From further away it comes to your hand |
 | Let go of a package | Swing and let go: it flies and spins as your hand moved. Over your shoulder: onto Sam's back |
-| Reach down low near a chiral crystal, close your hand and pull | It turns to dust in your hand: collected |
-| Reach down low near sandalweed, close your hand and put it behind your lower back | Collects it |
-| Close your hand on a cryptobiote at its nest and put it behind your lower back | Collects it. The others wait a moment for your next grab |
+| Near a chiral crystal, hold your hand in front of you at chest height or lower and close it | The crystal comes to your hand and turns to dust: collected. Reaching down and pulling works too |
+| Near sandalweed, close your hand the same way, then put it behind your lower back | It comes to your hand, and is collected |
+| Near a nest, close your hand in front of you, then put the cryptobiote behind your lower back | It comes to your hand, and is collected. The others wait a moment for your next grab |
+| Close your free hand on the package or cryptobiote in your other hand | It changes hands |
 | Health is low: close your hand on a cryptobiote and bring it to your mouth | Eats it |
-| Grip your backpack straps | Keeps your balance |
+| Grip your backpack straps, or bring a hand that is already closed to them | Keeps your balance |
 | Grip the rungs or the rope | Climb hand over hand |
 | Swing your arms | Run |
 | Throw both arms up | Jump |
@@ -159,6 +160,7 @@ To put on a hat or glasses, hold D-pad up in the game. What you put behind your 
 
 | Setting | Choices |
 |---|---|
+| Cinematic zoom-outs (1ST PERSON) | Stay first person when the game pulls its camera far back, or Show them. Cutscenes are not affected. Needs FP90 |
 | Scanner (1ST PERSON) | In view while it works, or On the shoulder |
 | HUD | Follows head, Hidden, or Fixed in the room. Size, position and distance can be changed too |
 | HUD on the wrist, Wrist HUD size | On, 11 cm wide, or Off |

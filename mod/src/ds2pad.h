@@ -27,7 +27,8 @@ struct Pose {
 struct Body { bool turned = false; float torso = 0, drop = 0.25f;  // FP69: which way the shoulders face in the room, how far they are under the eyes
     bool head = false, hand[2] = {}; float up = 0; Pose eyes, grip[2]; };  // up: the head against where it was recentred, metres
 //                          // OpenXR axes, one space
-struct World { int gear = 0;  // FP86: 1 glasses on, 2 a hat on, 4 the hood is up, 8 they can be taken by hand, 16 something of it is put away behind the back
+struct World { bool passing[2] = {};  // FP90: what that hand holds is on its way to the other one
+    int gear = 0;  // FP86: 1 glasses on, 2 a hat on, 4 the hood is up, 8 they can be taken by hand, 16 something of it is put away behind the back
     bool toss = false, low[2] = {}, leaf[2] = {}; int collect = 0, collects = 0;  // low: the hand is behind the lower back, rack or not; leaf: a plant is in it
       // the game offers a crystal or a plant (1) or a cryptobiote (2; 3: to eat, his health is low) right now; it takes one (1 with the right hand, 2 the left)
     bool spray = false; int sprayTo = 0; bool plant = false, gripped = false, strapOnly = false, pick[2] = {}, strand = false, lou = false, canLou = false, nearPod[2] = {}, nearMag = false, nearCock = false, armed = false, tips = false, panel = false, holds[2] = {}, over[2] = {}; int crouched = -1;
@@ -308,6 +309,7 @@ struct Moves : Map {
     bool back[2] = {};      // in: the hand is behind the lower back, where our own weapon rack is
     bool thumbOff[2] = {};  // in: the controller feels no thumb
     bool let[2] = {};       // out: a hand with a package opened (FP84)
+    bool shutOn[2] = {};    // out: that hand closed while the other one holds a package (FP90)
     bool flung = false;     // out: the swing that throws a grenade began (FP84)
     bool lefty = false;     // in: the hands are swapped, the buttons are not
     int laid[2] = {};       // out: what a hand had was let go of: 1 it is worn, 2 behind the back (FP86)
@@ -317,8 +319,11 @@ struct Moves : Map {
         if (mode != was_) { const bool from = was_ >= 0; was_ = mode; hip_ = false; scan_ = draw_ = crouch_ = 0; x_ = a_ = l3_ = back_ = fight_ = 0; sign_[0] = sign_[1] = false; ear_[0].wait = ear_[1].wait = from && (ear_[0].at || ear_[1].at); for (auto& h : h_) h = Hand{}; swings_ = 0; }
         if (now - last_ > 0.2) { ear_[0] = ear_[1] = Ear{}; for (auto& h : h_) h = Hand{}; }
         const float dt = float(std::clamp(now - last_, 0.0, 0.1)); last_ = now;
+        for (int h = 0; h < 2; ++h) if (w.passing[h]) (h ? r.rg : r.lg) = 1;  // FP90: held until the other hand has it
         bool rise[2] = {Close(0, r.lg), Close(1, r.rg)};
-        for (int h = 0; h < 2; ++h) if (!shut_[h]) spent_[h] = false;
+        for (int h = 0; h < 2; ++h) if (!shut_[h]) spent_[h] = idle_[h] = false;
+        for (int h = 0; h < 2; ++h) { if (rise[h] && w.holds[1 - h] && !w.holds[h]) shutOn[h] = true; if (carried_[h] && !w.holds[h] && w.holds[1 - h] && !carried_[1 - h] && shut_[h]) { spent_[h] = idle_[h] = true; tick[1 - h] = true; said = h ? "the package goes to the left hand" : "the package goes to the right hand"; } }
+        for (int h = 0; h < 2; ++h) carried_[h] = w.holds[h];
         for (int h = 0; h < 2; ++h) if (!shut_[h]) { held_[h] = 0; seat_[h] = false; }
         if (!w.bb) bbAt_ = 0; else if (!bbAt_) bbAt_ = now;
         if (mode == 3) { if (w.bars) Hold(b, r, rise, w, o); else Steer(b, r); if (level_ || w.bars) r.lg = r.rg = 0; Bars(b, now, dt, o); return o; }  // both hands on the wheel are no pedals
@@ -365,7 +370,10 @@ struct Moves : Map {
         // FP69: the backpack's straps: a hand that closes at the front of its own shoulder holds the strap, wherever it goes, until it opens
         for (int h = 0; h < 2; ++h) {
             const bool fist = (h ? r.rt : r.lt) > 0.5f;
-            if (rise[h] && !spent_[h] && !w.armed && !w.holds[h] && !w.offer[h] && !w.guard && now >= fight_ && (!fist || w.tips || w.unsteady) && AtStrap(b, h)) { belt_[h] = spent_[h] = tick[h] = true; beltAt_[h] = now; said = h ? "right hand on the backpack's strap" : "left hand on the backpack's strap"; }
+            // FP90 (user): a grip that is held already takes the strap too, when the hand comes there and stays a moment. Not one that is busy with something else.
+            const bool there = AtStrap(b, h); if (!there || !shut_[h]) strapAt_[h] = 0; else if (!strapAt_[h]) strapAt_[h] = rise[h] ? -1 : now;
+            const bool comes = !belt_[h] && shut_[h] && strapAt_[h] > 0 && now - strapAt_[h] >= 0.12 && (!spent_[h] || idle_[h]) && !grab_[h].on && !sign_[h] && !w.passing[h];
+            if (((rise[h] && !spent_[h]) || comes) && !Gives(b, w, h) && !w.armed && !w.holds[h] && !w.offer[h] && !w.guard && now >= fight_ && (!fist || w.tips || w.unsteady) && there) { idle_[h] = false; belt_[h] = spent_[h] = tick[h] = true; beltAt_[h] = now; said = h ? "right hand on the backpack's strap" : "left hand on the backpack's strap"; }
             if (belt_[h] && fist && now - beltAt_[h] < 0.3 && !w.tips && !w.unsteady) belt_[h] = spent_[h] = false;  // the trigger came with the grip: a fist, not a hand on the strap
             if (!shut_[h] || w.holds[h] || w.armed) belt_[h] = false;
             if (belt_[h]) { (h ? o.rt : o.lt) = 1; o.belt[h] = true; if (!h) o.strap = true; (h ? r.rg : r.lg) = 0; }
@@ -659,18 +667,27 @@ private:
     // and is pulled up or in. Its button (X) is held from the pull on: a tap does nothing, 0.4 s take it (measured 12-31), and held on it takes one after another out of a
     // nest, with the right and the left hand in turn. So: held as long as the hand stays closed and the game has more. Only begun on an offer: without one X is a punch.
     // Cryptobiotes run and fly away from a slow hand: the closing hand is the grab, no pull, and it need not be that low. FP83: one per grab, put away behind the back.
-    static bool Low(const Body& b, int h, bool bug) { const V d = b.grip[h].p - b.eyes.p; return (-d.y > (bug ? 0.25f : 0.50f) && std::sqrt(d.x * d.x + d.z * d.z) > 0.40f) || (-d.y > 0.35f && -d.y - b.up > 1.05f); }
+    // FP90 (user): near is enough, it comes to the hand like a magnet: no reaching right down to the ground any more. The hand only has to be held out a little, below the face.
+    static bool Low(const Body& b, int h) { const V d = b.grip[h].p - b.eyes.p; const float out = std::sqrt(d.x * d.x + d.z * d.z); return (-d.y > 0.25f && (out > 0.40f || (out > 0.28f && Dot(d, Front(b)) > 0.12f))) || (-d.y > 0.35f && -d.y - b.up > 1.05f); }
+    // FP90: the other hand has a cryptobiote or a plant and this one is at it: closed now it takes it over.
+    bool Gives(const Body& b, const World& w, int k) const { const Grab& g = grab_[1 - k]; return g.on && !g.x && (g.bug || g.leaf) && !grab_[k].on && !w.holds[k] && !(k && w.armed) && b.hand[0] && b.hand[1] && Len(b.grip[0].p - b.grip[1].p) < 0.25f; }
     void Collect(const Body& b, const VrRaw& r, double now, const bool rise[2], const World& w, Add& o) {
         bool took = false; for (int k = 0; k < 2; ++k) if (w.collects >> k & 1) { took = took || now - takenAt_[k] > 0.35; takenAt_[k] = now; }  // the flags are away for a moment now and then
+        if (w.collect) { offer_ = w.collect; offerAt_ = now; }  // the offer comes and goes while they move about
+        for (int k = 0; k < 2; ++k) if (rise[k] && Gives(b, w, k)) {
+            grab_[k] = grab_[1 - k]; grab_[k].loose = 0; grab_[1 - k] = Grab{}; spent_[k] = true; tick[0] = tick[1] = true; if (shut_[1 - k]) idle_[1 - k] = true; said = k ? "  from the left hand to the right" : "  from the right hand to the left";
+        }
         for (int h = 0; h < 2; ++h) {
             Grab& g = grab_[h];
             if (!g.on) {
                 if (!shut_[h] || spent_[h]) g.shut = -9;
-                else if (rise[h] && b.head && b.hand[h] && !w.holds[h] && !(h && w.armed) && (!w.tips || w.collect) && !w.unsteady && !w.offer[h] && !back[h] && (h ? r.rt : r.lt) < 0.5f && Low(b, h, true)) { g.shut = now; g.deep = Low(b, h, false); }
-                if (now - g.shut < 0.6 && w.collect && (g.deep || w.collect >= 2)) { g = Grab{}; g.pull = g.bug = w.collect >= 2; g.eat = w.collect == 3; g.born = now; g.on = spent_[h] = tick[h] = true; g.eyes = b.eyes.p; g.far_ = Len(b.grip[h].p - g.eyes); said = h ? "right hand closed on it" : "left hand closed on it"; }
+                else if (rise[h] && b.head && b.hand[h] && !w.holds[h] && !(h && w.armed) && (!w.tips || w.collect) && !w.unsteady && !w.offer[h] && !back[h] && (h ? r.rt : r.lt) < 0.5f && Low(b, h)) g.shut = now;
+                if (now - g.shut < 1.2 && now - offerAt_ < 0.4) { g = Grab{}; g.pull = g.bug = offer_ >= 2; g.eat = offer_ == 3; g.born = now; g.on = spent_[h] = tick[h] = true; g.eyes = b.eyes.p; g.far_ = Len(b.grip[h].p - g.eyes); said = h ? "right hand closed on it" : "left hand closed on it"; }
                 continue;
             }
-            if (w.holds[h] || w.unsteady || (!shut_[h] && !g.x)) { g = Grab{}; continue; }
+            if (shut_[h]) g.loose = 0; else if (!g.loose) g.loose = now;
+            const bool near_ = (g.bug || g.leaf) && b.hand[0] && b.hand[1] && Len(b.grip[0].p - b.grip[1].p) < 0.25f;  // FP90: the other hand is at it: time to close that one
+            if (w.holds[h] || w.unsteady || (!shut_[h] && !g.x && !(near_ && now - g.loose < 0.35))) { g = Grab{}; continue; }
             g.leaf = g.leaf || w.leaf[h];
             if (g.bug || g.leaf) {  // FP83 (user): plants and cryptobiotes stay in the hand and are put away behind the lower back: X there, that is when the game takes them. Crystals go to dust in the hand, below.
                 //                     FP82: "Consume" instead of "Pick Up": in the fist until it is at the mouth, then X. Let go of 0.65 s after the game took it: held on, the next one is eaten too (1.2 s, measured)
@@ -686,18 +703,22 @@ private:
             }
             if (w.collect == 3) { g = Grab{}; pulled__ = now; continue; }  // from now on X eats them: not without the mouth
             if (!g.pull && b.hand[h]) { const float d = Len(b.grip[h].p - g.eyes); g.far_ = std::max(g.far_, d); g.pull = g.far_ - d > 0.07f; }
+            g.pull = g.pull || now - g.born > 0.6;  // FP90: no pull needed, it is in the hand by then
             if (!g.pull) continue;
-            if (!g.x) { if (!w.collect || now - g.born < 0.12) continue; g.x = g.live = now; said = "  collect"; }  // by then it is known whether it is a plant
+            if (!g.x) { if (!w.collect || now - g.born < 0.12) continue; g.x = g.live = g.press = now; said = "  collect"; }  // by then it is known whether it is a plant
             if (w.collect || w.collects) g.live = now;
             if (took) { if (!g.bug) kept__[h] = now + 1.0; ++g.n; tick[h] = true; said = "  collected"; }
             if (now - g.live > 1.0 || now - g.x > 20 || (!shut_[h] && (g.n || now - g.x > 1.2))) { if (!g.n) said = "  nothing collected"; g = Grab{}; pulled__ = now; continue; }
-            o.buttons |= 0x4000;
+            if (!g.n && w.collect == 1 && now - g.press > 1.3 && g.tries < 3) { ++g.tries; g.press = now + 0.15; }  // FP90: held for 3 s and nothing taken (user's log 01-01): pressed once more
+            if (now >= g.press) o.buttons |= 0x4000;
         }
+        for (int h = 0; h < 2; ++h) { if (wasOn_[h] && !grab_[h].on && shut_[h]) idle_[h] = true; wasOn_[h] = grab_[h].on; }
         for (int h = 0; h < 2; ++h) o.has |= (grab_[h].on ? grab_[h].bug ? 16 : 1 : 0) << h | (now < kept__[h] ? 4 : 0) << h | (grab_[h].on && grab_[h].x && (grab_[h].bug || grab_[h].leaf) ? grab_[h].eat ? 256 : 64 : 0) << h;
         if (!w.low[1]) put_ = false;
     }
     bool Grabs(double now) const { return grab_[0].on || grab_[1].on || now - pulled__ < 0.4; }  // the pull is no blow and no jump
-    struct Grab { bool on = false, pull = false, deep = false, bug = false, eat = false, leaf = false; V eyes; float far_ = 0; int n = 0; double born = 0, shut = -9, x = 0, live = 0; } grab_[2]; double takenAt_[2] = {-9, -9}; double pulled__ = -9, kept__[2] = {-9, -9}; bool put_ = false;  // put_: the right hand has just put something away there: opened, it does not ask for the cargo list
+    int offer_ = 0; double offerAt_ = -9; bool wasOn_[2] = {};
+    struct Grab { double loose = 0, press = 0; int tries = 0; bool on = false, pull = false, bug = false, eat = false, leaf = false; V eyes; float far_ = 0; int n = 0; double born = 0, shut = -9, x = 0, live = 0; } grab_[2]; double takenAt_[2] = {-9, -9}; double pulled__ = -9, kept__[2] = {-9, -9}; bool put_ = false;  // put_: the right hand has just put something away there: opened, it does not ask for the cargo list
     // FP86: glasses and hat are taken off by closing the hand on them with its own button held (A right, X left; the user wants the button as a modifier only), and put away behind the back on the left; from
     // there they come back the same way. Let go of (the grip opens) anywhere else they are where they came from. The hood: closed on behind the neck and up over the head = up, from the head back = down.
     static bool LeftBack(const Body& b, int h) {
@@ -862,7 +883,7 @@ private:
         s.at = at; s.have = true;
         if (at.y < -0.50f) s.low = now;
     }
-    bool belt_[2] = {}; double beltAt_[2] = {};
+    bool belt_[2] = {}, idle_[2] = {}, carried_[2] = {}; double beltAt_[2] = {}, strapAt_[2] = {};  // idle_: still closed, but what it was used for is over
     static bool AtStrap(const Body& b, int h) {
         if (!b.head || !b.hand[h]) return false;
         V f = b.turned ? V{std::sin(b.torso), 0, -std::cos(b.torso)} : Front(b); if (Len(f) < 0.5f) return false;
@@ -923,7 +944,7 @@ private:
     // A closed hand held out with its thumb up.
     bool Thumb(const Body& b, const VrRaw& r, double now, const World& w) {
         for (int h = 0; h < 2; ++h) {
-            Hand& s = h_[h]; bool ok = b.head && b.hand[h] && thumbOff[h] && !w.holds[h] && !(w.armed && (h || steady_ || cock_ || out_ || NearGun(b))) && !shut_[1 - h] && !w.tips && (h ? r.rg : r.lg) >= 0.7f && b.grip[h].Turn({0, 0, -1}).y >= 0.8f;
+            Hand& s = h_[h]; bool ok = b.head && b.hand[h] && thumbOff[h] && !grab_[h].on && !w.holds[h] && !(w.armed && (h || steady_ || cock_ || out_ || NearGun(b))) && !shut_[1 - h] && !w.tips && (h ? r.rg : r.lg) >= 0.7f && b.grip[h].Turn({0, 0, -1}).y >= 0.8f;
             if (ok) { const At a = Place(b, h); ok = a.up >= -0.45f && a.up <= 0.15f && a.ahead >= 0.22f && a.ahead <= 0.80f && !(a.up <= -0.12f && a.ahead <= 0.29f && a.out >= 0.06f && a.out <= 0.34f); }
             sign_[h] = ok; if (ok && s.thumb) spent_[h] = true;
             if (!ok) { s.up = 0; s.thumb = false; continue; }

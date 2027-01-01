@@ -165,6 +165,17 @@ static uint8_t* __fastcall H_FpChoose(uint8_t* req) {
     if (p && base && g_fpOn && p >= base && (p - base) % kFpPackageSize == 0 && FpRead(&side, req + 0x60, 1) && FpRead(&id, p + 0xd4, 4)) FpTouchSnap(side & 1, (id & 0x1fff) | 0x6000, p);
     return p;
 }
+// FP90: from hand to hand. The free hand closes at the package the other one holds: the game's own request (number, then slot 6 left, 7 right) moves it there.
+static std::atomic<int> g_fpLabPack{-1}; static FpTouchShot g_fpPassShot[2]; static double g_fpPassAt[2] = {-9, -9};  // by the hand that gets it
+static bool FpPassAsk(int h, uint32_t id, uint8_t* rec, uint8_t* act) {  // h: the hand that has it
+    const int k = 1 - h; uint8_t* vis = nullptr; if (!FpRead(&vis, rec + 0x148, 8) || !vis) return false;
+    FpTouchSnap(k, id, rec); FpTouchShot s; AcquireSRWLockShared(&g_fpTouchLock); s = g_fpTouchShot[k]; const FpTouchHold was = g_fpTouch[h]; ReleaseSRWLockShared(&g_fpTouchLock);
+    if (Now() - was.seenAt < 0.1) s.pack = was.seen;  // where it is seen, not where Sam's own grip has it
+    float size[3] = {}, to[3] = {}; const float gap = FpTouchGap(s, vis, size, to); static int says = 0;
+    if (gap > 0.20f) { if (says++ < 100) Log("FPB %s hand closed, %.2f m from the package in the other hand: not at it", k ? "right" : "left", gap); return false; }
+    uint8_t busy = 7; if (!FpRead(&busy, act + 0x284, 1)) return false;
+    g_fpPassShot[k] = s; g_fpPassAt[k] = Now(); if (says++ < 100) Log("FPB package %u to the %s hand, %.2f m from it%s", id & 0x1fff, k ? "right" : "left", gap, busy & 7 ? ", Sam is busy, wait" : ""); return true;
+}
 // Game thread, once per frame: what the hands hold, and packages let go of over the shoulder.
 static void FpGrabTick(uint8_t* sam) {
     static bool held[2] = {}, armed[2] = {}, behind[2] = {}; static double until[2] = {}, sent[2] = {}; static uint32_t what[2] = {}; static int says = 0;
@@ -178,8 +189,8 @@ static void FpGrabTick(uint8_t* sam) {
         if (ok && FpRead(&act, acts + (h ? 0x20 : 0x21) * 8, 8) && FpRead(&id, act + 0x288, 4) && (id & ~0x1fffu) == 0x6000) holds = slotOf(id) == (6 | h);
         if (holds != held[h]) {
             held[h] = holds; if (says++ < 300) Log("FPB %s hand %s package %u", h ? "right" : "left", holds ? "holds" : "no longer holds", (holds ? id : what[h]) & 0x1fff);
-            if (holds) what[h] = id;
-            AcquireSRWLockExclusive(&g_fpTouchLock); auto& g = g_fpTouch[h]; const auto s = g_fpTouchShot[h];
+            if (holds) what[h] = id; const bool passed = holds && now - g_fpPassAt[h] < 2.5 && g_fpPassShot[h].id == id; if (passed) Log("FPB   it is in the %s hand, %.2f s after it closed", h ? "right" : "left", now - g_fpPassAt[h]);
+            AcquireSRWLockExclusive(&g_fpTouchLock); auto& g = g_fpTouch[h]; if (passed) g_fpTouchShot[h] = g_fpPassShot[h]; const auto s = g_fpTouchShot[h]; if (passed) g_fpPassAt[h] = -9;
             if (holds) { g = FpTouchHold{}; g.id = id; g.rec = base + size_t(id & 0x1fff) * kFpPackageSize; g.t = now; g.s = s; g.on = g_fpTouchOn && g_fpLeft != 1 && s.id == id && now - s.t < 3 && s.n; } else g = FpTouchHold{};
             ReleaseSRWLockExclusive(&g_fpTouchLock);
             if (holds && says < 300) { double q = 0; for (int k = 0; k < 3; ++k) q += (s.pack.p[k] - w.palm[h][k]) * (s.pack.p[k] - w.palm[h][k]); uint8_t* e[2] = {}, *vt[2] = {}; FpRead(&e[0], g.rec + 0x148, 8); FpRead(&vt[0], e[0], 8); Log("FPB   last offered %.2f s ago (%s), the hand is %.2f m from where it lay, thing at +148 %p type %llx", now - s.t, s.id == id ? "the same" : "ANOTHER", std::sqrt(q), e[0], (unsigned long long)(vt[0] - g_base)); }
@@ -202,6 +213,16 @@ static void FpGrabTick(uint8_t* sam) {
         { float v[3]; if (FpHandSpeed(h, w, XrPackLet(h), v) && holds && !w.over[h]) FpThrowNow(h, v, base + size_t(id & 0x1fff) * kFpPackageSize, w.palm[h]); }
         if (!h) XrSetToss(ok && o_fpRelease && g_fpToss);
         XrSetPack(h, over, holds, back); XrSetLow(h, sam && g_fpOn && !holds && now - w.t < 0.25 && w.back[h]);
+        {   // FP90
+            static double asks[2] = {}, sentTo[2] = {}; const int k = 1 - h; uint8_t* rec = base ? base + size_t(id & 0x1fff) * kFpPackageSize : nullptr; const bool shut = XrPackShut(k); int lab = -1;
+            if (shut && holds && !held[k] && FpPassAsk(h, id, rec, act)) asks[h] = now;
+            if (holds && (lab = g_fpLabPack.exchange(-1)) >= 0) { InterlockedExchange64(reinterpret_cast<volatile LONG64*>(act + 0x2d0), LONG64(id) | LONG64(lab) << 32); Log("LAB package %u asked to slot %d", id & 0x1fff, lab); }
+            if (asks[h] > 0) {
+                uint8_t busy = 7; if (!holds || now - asks[h] > 2.0) { if (holds) Log("FPB   the package stays in the %s hand", h ? "right" : "left"); asks[h] = sentTo[h] = 0; if (holds) g_fpPassAt[k] = -9; }
+                else if (now - sentTo[h] > 0.6 && FpRead(&busy, act + 0x284, 1) && !(busy & 7)) { InterlockedExchange64(reinterpret_cast<volatile LONG64*>(act + 0x2d0), LONG64(id) | LONG64(6 | k) << 32); sentTo[h] = now; }
+            }
+            XrSetPass(h, asks[h] > 0);
+        }
         if (XrPackAsked(h) && holds) { until[h] = now + 1.0; sent[h] = 0; }
         if (until[h] > 0) {
             uint8_t busy = 7;

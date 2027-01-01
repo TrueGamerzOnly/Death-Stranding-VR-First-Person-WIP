@@ -137,6 +137,7 @@ bool XrPanelAsked();  // true once: the menu button wants the mod's menu opened 
 bool XrTick(int hand);  // true once: a short buzz in that hand
 double XrFlung();  // seconds since a grenade was swung by hand
 void XrSetToss(bool on);  // FP84: packages leave the hand with the hand's own speed
+bool XrPackShut(int hand);  void XrSetPass(int hand, bool on);  // FP90: true once: it closed while the other hand holds a package; that hand is giving its package to the other one
 bool XrPackLet(int hand);  // true once: a hand with a package opened
 bool XrPackAsked(int hand);  // true once: it was let go there
 void XrSetBuzz(float left, float right);  // how strongly each VR controller vibrates, 0..1, until the next call

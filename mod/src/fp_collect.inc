@@ -3,6 +3,13 @@
 // written there is drawn there. The hand that closes on it (ds2pad.h Collect) gets it, smaller; the game takes it away when it is collected; let go of before: back where it grew.
 struct FpGrown { uint8_t *slot = nullptr, *entry = nullptr, *mesh[2] = {}; FpPlace own[2]; int type = 0; double t = 0, seen = 0, gone = 0, put[3] = {}; bool away = false; };  // away: put away behind the back, there it stays, put = from Sam;  // seen: the hand had it last; gone: the game took it then
 static bool FpGrownMesh(uint8_t* m) { uint8_t* vt = nullptr; return m && FpRead(&vt, m, 8) && vt == g_base + 0x3bbcf28; }
+// FP90: exe+0x1e0b020(mesh, place) is how the game itself moves one: the place, and the box that says whether it is in the picture (exe+0x1c82920). With only the place written it
+// was left out of the picture as long as the spot where it grew was out of view (simulator 01-01: a crystal right under Sam, hand in view, never showed).
+static void FpGrownPut(uint8_t* mesh, const FpPlace& at) {
+    static const uint8_t code[10] = {0x48, 0x8b, 0x05, 0x03, 0x60, 0x15, 0x03, 0x48, 0x33, 0xc4}; static const bool ok = !memcmp(g_base + 0x1e0b026, code, sizeof code);  // from its 7th byte on: the first ones are the hook of fp_gear.inc (spray mist)
+    static bool told = false; if (!told) { told = true; Log("FPB what grows is moved %s", ok ? "by the game's own function" : "by its place only: the game's code is different"); }
+    if (ok) { alignas(32) FpPlace p = at; reinterpret_cast<void(__fastcall*)(uint8_t*, const FpPlace*)>(g_base + 0x1e0b020)(mesh, &p); } else memcpy(mesh + 0x20, &at, 60);
+}
 static bool FpGrownStill(const FpGrown& g) {  // the game may take it away at any time
     uint8_t *e = nullptr, *m[2] = {}; if (!FpRead(&e, g.slot + 0x10, 8) || e != g.entry || !FpRead(m, g.slot + 0x20, 16)) return false;
     for (int i = 0; i < 2; ++i) if (g.mesh[i] && (m[i] != g.mesh[i] || !FpGrownMesh(m[i]))) return false;
@@ -61,8 +68,11 @@ static void FpBugTick(uint8_t* sam, int bits) {  // game thread, once per frame
     for (int h = 0; h < 2; ++h) {
         auto& q = g[h]; const bool on = sam && (bits >> (h + 4) & 1); FpPlace p; uint32_t st = 0;
         if (!on) done[h] = false;
+        if (auto& z = g[1 - h]; on && !q.e && !done[h] && z.e && !z.away && !(bits >> (5 - h) & 1)) {  // FP90: from hand to hand
+            if (FpBugAt(z.e, &p, &st) && !(st & 0x10000)) { q.e = z.e; q.from = p; memcpy(q.gone, z.gone, sizeof q.gone); q.away = false; q.t = q.seen = now; z.e = nullptr; if (says++ < 200) Log("FPB   the cryptobiote goes to the %s hand", h ? "right" : "left"); }
+        }
         if (!q.e) {
-            double at[3]; bool shown = false; if (!on || done[h] || now < until[h] || now - g_fpBugAsk.load() > 0.2 || !FpSamPos(at, &shown)) continue;
+            double at[3]; bool shown = false; if (!on || done[h] || now < until[h] || now - g_fpBugAsk.load() > 0.7 || !FpSamPos(at, &shown)) continue;
             double best = 3.0; int near_ = 0;
             for (auto& b : g_fpBugs) { uint8_t* e = b.load(); if (!FpBugAt(e, &p, &st) || (st & 0x10000) || e == g[1 - h].e) continue; const double d = std::hypot(p.p[0] - at[0], p.p[1] - at[1]); if (!(d < 3.0) || std::fabs(p.p[2] - at[2] - 1) > 2.5) continue; ++near_; if (d < best) { best = d; q.e = e; q.from = p; } }
             if (!q.e) { until[h] = now + 0.5; if (says++ < 200) Log("FPB %s hand: no cryptobiote near (%u known)", h ? "right" : "left", g_fpBugN.load()); continue; }
@@ -110,6 +120,7 @@ static void FpGrownTick(uint8_t* sam) {  // game thread, once per frame
     AcquireSRWLockShared(&g_fpHeadLock); const FpHandsWant w = g_fpHandsWant; ReleaseSRWLockShared(&g_fpHeadLock);
     for (int h = 0; h < 2; ++h) {
         FpGrown& q = g[h]; const bool on = bits >> h & 1, took = bits >> (h + 2) & 1, rise = on && !was[h]; was[h] = on; XrSetLeaf(h, q.slot && q.type == 3 && !q.gone);
+        if (FpGrown& z = g[1 - h]; rise && !q.slot && z.slot && !z.gone && !z.away && !(bits >> (1 - h) & 1)) { q = z; q.seen = now; z = FpGrown{}; XrSetLeaf(h, q.type == 3); if (says++ < 200) Log("FPB   the plant goes to the %s hand", h ? "right" : "left"); }  // FP90
         if (!q.slot) {
             double at[3]; bool shown = false; if (!rise || !FpSamPos(at, &shown)) continue;
             FpGrown f; if (!FpGrownFind(at, f) || f.slot == g[1 - h].slot) { if (says++ < 200) Log("FPB %s hand: nothing found that grows here", h ? "right" : "left"); continue; }
@@ -118,12 +129,12 @@ static void FpGrownTick(uint8_t* sam) {  // game thread, once per frame
         if (!FpGrownStill(q)) { if (says++ < 200) Log("FPB   the game took it away, %.2f s after the grab", now - q.t); q = FpGrown{}; continue; }
         if (on) q.seen = now; if (took && !q.gone) q.gone = now;
         // The hands are away for a moment now and then: only after 0.2 s it is let go of. A plant loses its pods 0.8 s after it was taken (measured) and stands where it grew again.
-        if (q.type == 3 && q.gone ? now - q.gone > 0.9 : !took && now - q.seen > 0.2) { for (int i = 0; i < 2; ++i) if (q.mesh[i]) memcpy(q.mesh[i] + 0x20, &q.own[i], 60); if (says++ < 200) Log("FPB   put back where it grew, %.2f s after the grab", now - q.t); q = FpGrown{}; continue; }
+        if (q.type == 3 && q.gone ? now - q.gone > 0.9 : !took && now - q.seen > 0.2) { for (int i = 0; i < 2; ++i) if (q.mesh[i]) FpGrownPut(q.mesh[i], q.own[i]); if (says++ < 200) Log("FPB   put back where it grew, %.2f s after the grab", now - q.t); q = FpGrown{}; continue; }
         {   // put away: it stays where it was put, on his back
             double him[3]; bool shown = false; FpPlace r;
             if ((q.away || (bits >> (h + 6) & 1)) && FpSamPos(him, &shown) && FpRead(&r, q.mesh[0] + 0x20, 60)) {
                 if (!q.away) { q.away = true; for (int k = 0; k < 3; ++k) q.put[k] = r.p[k] - him[k]; }
-                for (int k = 0; k < 3; ++k) r.p[k] = him[k] + q.put[k]; memcpy(q.mesh[0] + 0x20, &r, 60); continue;
+                for (int k = 0; k < 3; ++k) r.p[k] = him[k] + q.put[k]; FpGrownPut(q.mesh[0], r); continue;
             }
         }
         if (!w.on[h] || now - w.t > 0.25) continue;
@@ -137,7 +148,7 @@ static void FpGrownTick(uint8_t* sam) {  // game thread, once per frame
             fparm::Mix(own, to, e, turned); const float s = 1 + (kSize[t] - 1) * e;
             for (int x = 0; x < 9; ++x) r.a[x] = turned[x] * len[x / 3] * s;
             for (int k = 0; k < 3; ++k) r.p[k] = o.p[k] + (w.palm[h][k] - up[k] * kStem[t] - o.p[k]) * e;
-            memcpy(q.mesh[i] + 0x20, &r, 60);
+            FpGrownPut(q.mesh[i], r);
         }
     }
 }

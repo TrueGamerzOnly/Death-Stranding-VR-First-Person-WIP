@@ -69,6 +69,7 @@ bool XrTick(int h) { return g_padTick[h].exchange(false); }
 bool XrPackAsked(int h) { return g_packAsked[h].exchange(false); }
 static std::atomic<uint64_t> g_flungAt{0}; double XrFlung() { const uint64_t t = g_flungAt.load(); return t ? (NowUs() - t) / 1e6 : 99.0; }
 static std::atomic<bool> g_packToss{false}, g_packLet[2]{}; void XrSetToss(bool on) { g_packToss = on; } bool XrPackLet(int h) { return g_packLet[h].exchange(false); }  // FP84
+static std::atomic<bool> g_packShut[2]{}, g_packPass[2]{}; bool XrPackShut(int h) { return g_packShut[h].exchange(false); } void XrSetPass(int h, bool on) { g_packPass[h] = on; }  // FP90
 static std::atomic<float> g_buzz[2]{};
 // Left-handed: Sam is drawn as his mirror image, so his right hand is the player's left one. Everything after this file goes on speaking of Sam's hands.
 static std::atomic<bool> g_padLefty{false};
@@ -157,7 +158,7 @@ static void PadBody(ds2::Body& b, ds2::World& w, bool mirror = true) {  // mirro
     for (int h = 0; h < 2; ++h) {
         XrEyePose g{};
         if (XrHand(h, &g, true)) { b.hand[h] = true; b.grip[h].p = {g.px, g.py, g.pz}; b.grip[h].q[0] = g.qx; b.grip[h].q[1] = g.qy; b.grip[h].q[2] = g.qz; b.grip[h].q[3] = g.qw; }
-        w.holds[h] = g_packHolds[h].load(); w.over[h] = g_packOver[h].load();
+        w.holds[h] = g_packHolds[h].load(); w.over[h] = g_packOver[h].load(); w.passing[h] = g_packPass[h].load();
     }
     const bool flip = mirror && g_padLefty.load();
     if (flip) { auto over = [](auto& e) { e.p.x = -e.p.x; e.q[1] = -e.q[1]; e.q[2] = -e.q[2]; }; over(b.eyes); over(b.grip[0]); over(b.grip[1]); }
@@ -197,7 +198,7 @@ static ds2::Add PadMoves(ds2::Moves& m, VrRaw& r, int mode) {
     if (m.said) { static int says = 0; if (says++ < 500) Log("MOVE %s", m.said); m.said = nullptr; }
     if (m.flung) { m.flung = false; g_flungAt = NowUs(); }
     if (a.climbs) { static double at = 0; static int n = 0; const double now = NowUs() / 1e6; if (now - at > 0.1 && n < 600) { at = now; ++n; Log("CLIMB way %d, raw %d, height %.3f, action %d, hands %.2f %.2f, grips %.1f %.1f", a.way, a.raw ? 1 : 0, w.z, w.action, b.grip[0].p.y, b.grip[1].p.y, r.lg, r.rg); } }
-    for (int h = 0; h < 2; ++h) { if (m.tick[h]) { m.tick[h] = false; g_padTick[h] = true; } if (m.let[h]) { m.let[h] = false; g_packLet[h] = true; } if (m.laid[h]) { g_gearLaid[h] = m.laid[h]; m.laid[h] = 0; } }
+    for (int h = 0; h < 2; ++h) { if (m.tick[h]) { m.tick[h] = false; g_padTick[h] = true; } if (m.let[h]) { m.let[h] = false; g_packLet[h] = true; } if (m.shutOn[h]) { m.shutOn[h] = false; g_packShut[h] = true; } if (m.laid[h]) { g_gearLaid[h] = m.laid[h]; m.laid[h] = 0; } }
     return a;
 }
 static void PadSync() {  // XR thread, after xrWaitFrame
